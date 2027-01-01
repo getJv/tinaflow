@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/tinaflow-core", "crates/tinaflow-platform"]
+members = [
+    "crates/tinaflow-audio",
+    "crates/tinaflow-core",
+    "crates/tinaflow-platform",
+    "crates/tinaflow-stt",
+]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
