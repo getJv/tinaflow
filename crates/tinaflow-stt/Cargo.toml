@@ -1,0 +1,14 @@
+[package]
+name = "tinaflow-stt"
+version = "0.1.0"
+edition = "2021"
+
+[lints]
+workspace = true
+
+[dependencies]
+tempfile = "3"
+tinaflow-core = { path = "../tinaflow-core" }
+thiserror.workspace = true
+tinyasr.workspace = true
+tracing.workspace = true

@@ -314,6 +314,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinaflow-audio"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "thiserror",
+ "tinaflow-core",
+]
+
+[[package]]
 name = "tinaflow-core"
 version = "0.1.0"
 dependencies = [
@@ -334,6 +344,23 @@ dependencies = [
  "tinaflow-core",
  "tracing",
 ]
+
+[[package]]
+name = "tinaflow-stt"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror",
+ "tinaflow-core",
+ "tinyasr",
+ "tracing",
+]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "535bb570b41437c9e33f180bcd2a36182c0c6a312b115cfb6cdaa7f48ab85a22"
 
 [[package]]
 name = "toml"
