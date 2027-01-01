@@ -1,0 +1,8 @@
+workspace = "default"
+project = "tina-flow"
+
+[recall]
+default_global = "true"
+
+[briefing]
+inject_on_session_start = "true"
