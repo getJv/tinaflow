@@ -167,4 +167,30 @@ removes `~/.local/bin/tinaflow` instead.
 
 Run `cargo test --workspace --lib --bins` to test the workspace.
 
+### X11 tray-popover E2E test
+
+`./scripts/e2e-ui-test.sh` builds Tinaflow, starts an isolated Xvfb/Openbox
+session with a docked test top panel and a StatusNotifier tray, clicks the
+real D-Bus menu entries with `xdotool`, and checks that each popover opens and
+closes with one click. Screenshots, daemon stderr, tray-host logs, image
+analysis, and a summary report are written to `target/e2e-ui/`.
+
+The Ubuntu dependencies can be installed automatically with:
+
+```sh
+./scripts/e2e-ui-test.sh --install-deps
+```
+
+Useful target-selection options:
+
+```sh
+./scripts/e2e-ui-test.sh --binary /path/to/tinaflow
+./scripts/e2e-ui-test.sh --installed
+./scripts/e2e-ui-test.sh --deb /path/to/tinaflow.deb
+./scripts/e2e-ui-test.sh --build-deb
+```
+
+The harness exits nonzero when a responsiveness, rendering, anchoring, layout,
+or unexpected-log check fails.
+
 Licensed under the [PolyForm Shield License 1.0.0](LICENSE). See [NOTICE](NOTICE).
