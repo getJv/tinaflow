@@ -1076,6 +1076,9 @@ fn fixed_height_view(
     // deterministic geometry. Very small work areas shrink the fixed window,
     // and there scrolling is the only way to reach their footer controls.
     if fixed_view_needs_scroll(page, viewport_height) {
+        // Reserve space for the scrollbar instead of letting it float above
+        // footer actions that corrected X11 hit-testing might otherwise hit.
+        ui.spacing_mut().scroll.floating = false;
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, content)
