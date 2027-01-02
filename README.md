@@ -35,13 +35,13 @@ typing and clipboard support on Sway, or `xdotool` and `xclip` on X11.
 
 Use the tray menu to change your hotkey, copy recent transcriptions, or
 choose components to uninstall. The dark popover opens near the pointer
-on X11 (including XWayland when available). On native Wayland without
-XWayland, the compositor controls window placement. Press Esc or click
-away to dismiss a focused popover.
+on X11. On Wayland, Tinaflow uses native Wayland and the compositor
+controls window placement. Press Esc or click away to dismiss a focused
+popover.
 
 The Rust UI uses your desktop's OpenGL runtime; no extra development
 headers are needed. Tinaflow only tries `zenity` if there is no display
-or the native popover cannot initialize.
+or the native popover cannot start.
 
 ## Usage
 
