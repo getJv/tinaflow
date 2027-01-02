@@ -414,10 +414,11 @@ def check_image(args):
     crop = image.crop((x, y, x + width, y + height))
     pixels = list(crop.getdata())
     total = max(1, len(pixels))
-    panel = (24, 28, 38)
-    card = (32, 38, 50)
-    text = (238, 242, 252)
-    red = (156, 48, 59)
+    panel = (20, 23, 31)
+    surface = (27, 31, 42)
+    text = (240, 243, 249)
+    red = (185, 50, 59)
+    accent = (43, 116, 228)
 
     panel_count = sum(1 for pixel in pixels if close_enough(pixel, panel, 8))
     text_count = sum(1 for pixel in pixels if close_enough(pixel, text, 18))
@@ -434,21 +435,21 @@ def check_image(args):
         inset_x = max(6, min(28, width // 12))
         rows = []
         for row in range(height):
-            samples = [crop.getpixel((column, row)) for column in range(inset_x, width - inset_x, 5)]
+            samples = [crop.getpixel((column, row)) for column in range(inset_x, width - inset_x, 3)]
             if samples:
-                rows.append(sum(1 for pixel in samples if close_enough(pixel, card, 6)) / len(samples))
+                rows.append(sum(1 for pixel in samples if close_enough(pixel, accent, 10)))
             else:
-                rows.append(0.0)
+                rows.append(0)
         in_band = False
         band_start = 0
         bands = []
-        for row, ratio in enumerate(rows + [0.0]):
-            if ratio >= 0.40 and not in_band:
+        for row, count in enumerate(rows + [0]):
+            if count >= 2 and not in_band:
                 in_band = True
                 band_start = row
-            elif ratio < 0.40 and in_band:
+            elif count < 2 and in_band:
                 in_band = False
-                if row - band_start >= 18:
+                if row - band_start >= 5:
                     bands.append((band_start, row))
         row_bands = len(bands)
         footer_top = max(0, height - 110)
@@ -459,7 +460,7 @@ def check_image(args):
             if close_enough(crop.getpixel((column, row)), red, 16)
         )
         if row_bands < 6:
-            failures.append(f"uninstall: only {row_bands} of 6 component rows appear visible")
+            failures.append(f"uninstall: only {row_bands} of 6 checked component rows appear visible")
         if footer_red_pixels < 12:
             failures.append("uninstall: footer buttons are not visible inside the window")
 
