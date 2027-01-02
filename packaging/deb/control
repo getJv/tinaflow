@@ -1,0 +1,11 @@
+Package: tinaflow
+Version: 0.1.0
+Section: utils
+Priority: optional
+Maintainer: Jhonatan Morais <2864961+getJv@users.noreply.github.com>
+Depends: libc6, libgcc-s1, pipewire-bin | alsa-utils, curl, gzip, ca-certificates
+Suggests: zenity, wtype, wl-clipboard, xdotool, xclip
+Homepage: https://github.com/getJv/tinaflow
+Description: Local voice dictation for Linux
+ Tinaflow records microphone audio and transcribes it locally with TinyASR.
+ It can type the resulting text at the cursor or copy it to the clipboard.

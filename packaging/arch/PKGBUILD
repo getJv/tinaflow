@@ -1,0 +1,37 @@
+pkgname=tinaflow
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Local voice dictation for Linux'
+arch=('x86_64' 'aarch64')
+url='https://github.com/getJv/tinaflow'
+license=('LicenseRef-PolyForm-Shield-1.0.0')
+depends=('glibc' 'gcc-libs' 'pipewire' 'curl' 'gzip' 'ca-certificates')
+makedepends=('cargo')
+optdepends=('wtype: type transcriptions at the cursor on compatible Wayland compositors'
+            'wl-clipboard: copy transcriptions on Wayland'
+            'xdotool: type transcriptions at the cursor on X11'
+            'xclip: copy transcriptions on X11'
+            'zenity: show native dialogs')
+
+prepare() {
+    cd "$startdir/../.."
+    cargo fetch --locked
+}
+
+build() {
+    cd "$startdir/../.."
+    CARGO_TARGET_DIR="$srcdir/target" cargo build --frozen --release --bin tinaflow
+}
+
+package() {
+    cd "$startdir/../.."
+    install -Dm755 "$srcdir/target/release/tinaflow" "$pkgdir/usr/bin/tinaflow"
+    install -Dm644 packaging/tinaflow.desktop "$pkgdir/usr/share/applications/tinaflow.desktop"
+    local icon
+    for icon in idle recording transcribing; do
+        install -Dm644 "assets/icons/tinaflow-$icon.svg" \
+            "$pkgdir/usr/share/icons/hicolor/scalable/apps/tinaflow-$icon.svg"
+    done
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+}

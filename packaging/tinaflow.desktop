@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tinaflow
+Comment=Local voice dictation for Linux
+Exec=tinaflow daemon
+Icon=tinaflow-idle
+Terminal=false
+Categories=Utility;Accessibility;
+X-GNOME-Autostart-enabled=true
