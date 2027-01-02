@@ -150,7 +150,7 @@ if ((BUILD_DEB)); then
         echo "Building the Debian package failed; see $RUN_DIR/deb-build.log" >&2
         exit 2
     fi
-    version=$(sed -n 's/^Version: //p' packaging/deb/control)
+    version=${TINAFLOW_VERSION:-$(sed -n 's/^Version: //p' packaging/deb/control)}
     arch=$(dpkg --print-architecture)
     DEB_PATH="$ROOT/target/deb/tinaflow_${version}_${arch}.deb"
     if [[ ! -f $DEB_PATH ]]; then
