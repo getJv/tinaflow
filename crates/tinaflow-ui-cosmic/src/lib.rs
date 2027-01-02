@@ -12,13 +12,18 @@ use std::{
 };
 
 use tinaflow_core::{
-    execute_uninstall, plan_uninstall, Config, ConfigError, HistoryError, HistoryStore,
-    UninstallOptions, XdgPaths,
+    execute_uninstall, plan_uninstall, Config, ConfigError, HistoryEntry, HistoryError,
+    HistoryStore, UninstallOptions, XdgPaths,
 };
 use tinaflow_platform::{
     copy_to_clipboard, register_gnome_hotkey, remove_installed_package, to_gnome_binding,
     unregister_gnome_hotkey, DesktopEnvironment, PlatformEnv, PlatformError,
 };
+
+mod placement;
+mod popover;
+
+use popover::Page;
 
 const HOTKEY_COMMAND: &str = "tinaflow toggle";
 const ZENITY_CANCEL: i32 = 10;
@@ -78,8 +83,7 @@ impl NativeDialogFrontend {
         &self,
         mut dialog: impl FnMut(&[&str], Option<&str>) -> DialogResult,
     ) -> Result<(), UiError> {
-        let path = self.paths.config_file();
-        let mut config = Config::load(&path)?;
+        let mut config = Config::load(self.paths.config_file())?;
         let Some(hotkey) = dialog(
             &[
                 "--entry",
@@ -93,6 +97,21 @@ impl NativeDialogFrontend {
         else {
             return Ok(());
         };
+        if let Some(hint) = self.save_hotkey(&mut config, &hotkey)? {
+            dialog(
+                &[
+                    "--info",
+                    "--title=Configure Hotkey",
+                    "--no-markup",
+                    &format!("--text={hint}"),
+                ],
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn save_hotkey(&self, config: &mut Config, hotkey: &str) -> Result<Option<String>, UiError> {
         let hotkey = hotkey.trim();
         if hotkey.is_empty() {
             return Err(UiError::EmptyHotkey);
@@ -103,23 +122,20 @@ impl NativeDialogFrontend {
         }
         config.hotkey = hotkey.into();
         fs::create_dir_all(self.paths.config_dir())?;
-        config.save(path)?;
+        config.save(self.paths.config_file())?;
         match desktop {
             DesktopEnvironment::Gnome => register_gnome_hotkey(hotkey, HOTKEY_COMMAND)?,
             DesktopEnvironment::Sway | DesktopEnvironment::Cosmic => {
-                dialog(
-                    &[
-                        "--info",
-                        "--title=Configure Hotkey",
-                        "--no-markup",
-                        &format!("--text={}", desktop.manual_hotkey_hint(&config)),
-                    ],
-                    None,
-                )?;
+                return Ok(Some(desktop.manual_hotkey_hint(config)));
             }
             _ => {}
         }
-        Ok(())
+        Ok(None)
+    }
+
+    fn history_entries(&self) -> Result<Vec<HistoryEntry>, UiError> {
+        let config = Config::load(self.paths.config_file())?;
+        Ok(HistoryStore::new(self.paths.history_file(), config.history_limit).load()?)
     }
 
     fn show_history(
@@ -127,8 +143,7 @@ impl NativeDialogFrontend {
         mut dialog: impl FnMut(&[&str], Option<&str>) -> DialogResult,
         copy: impl FnOnce(&str) -> Result<(), PlatformError>,
     ) -> Result<(), UiError> {
-        let config = Config::load(self.paths.config_file())?;
-        let entries = HistoryStore::new(self.paths.history_file(), config.history_limit).load()?;
+        let entries = self.history_entries()?;
         if entries.is_empty() {
             dialog(
                 &[
@@ -222,8 +237,7 @@ impl NativeDialogFrontend {
             return Ok(false);
         };
         let options = parse_uninstall_selection(&selection);
-        let plan = plan_uninstall(&self.paths, &options);
-        if !plan.remove_package() && plan.paths().next().is_none() {
+        if !has_uninstall_selection(options) {
             return Ok(false);
         }
         if dialog(
@@ -241,6 +255,16 @@ impl NativeDialogFrontend {
             return Ok(false);
         }
 
+        self.remove(options, unregister, remove_package)
+    }
+
+    fn remove(
+        &self,
+        options: UninstallOptions,
+        unregister: impl FnOnce() -> Result<(), PlatformError>,
+        remove_package: impl FnOnce() -> Result<(), PlatformError>,
+    ) -> Result<bool, UiError> {
+        let plan = plan_uninstall(&self.paths, &options);
         if self.platform.desktop == DesktopEnvironment::Gnome
             && (options.remove_config || options.remove_package)
         {
@@ -256,11 +280,17 @@ impl NativeDialogFrontend {
 
 impl UiFrontend for NativeDialogFrontend {
     fn open_hotkey_settings(&self) -> Result<(), UiError> {
+        if let Some(result) = popover::open(self, Page::Hotkey) {
+            return result.map(|_| ());
+        }
         let dialog = |args: &[&str], input: Option<&str>| zenity(args, input, &self.cancelled);
         report_error(self.configure_hotkey(dialog), "Configure Hotkey", dialog)
     }
 
     fn open_history(&self) -> Result<(), UiError> {
+        if let Some(result) = popover::open(self, Page::History) {
+            return result.map(|_| ());
+        }
         let dialog = |args: &[&str], input: Option<&str>| zenity(args, input, &self.cancelled);
         report_error(
             self.show_history(dialog, |text| copy_to_clipboard(&self.platform, text)),
@@ -270,6 +300,9 @@ impl UiFrontend for NativeDialogFrontend {
     }
 
     fn open_uninstall(&self) -> Result<bool, UiError> {
+        if let Some(result) = popover::open(self, Page::Uninstall) {
+            return result;
+        }
         let dialog = |args: &[&str], input: Option<&str>| zenity(args, input, &self.cancelled);
         report_error(
             self.uninstall(dialog, unregister_gnome_hotkey, remove_installed_package),
@@ -277,6 +310,15 @@ impl UiFrontend for NativeDialogFrontend {
             dialog,
         )
     }
+}
+
+fn has_uninstall_selection(options: UninstallOptions) -> bool {
+    options.remove_package
+        || options.remove_autostart
+        || options.remove_config
+        || options.remove_history_and_logs
+        || options.remove_models_and_data
+        || options.remove_cache
 }
 
 pub fn parse_uninstall_selection(raw: &str) -> UninstallOptions {
