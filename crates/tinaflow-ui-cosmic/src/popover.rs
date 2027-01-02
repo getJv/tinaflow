@@ -512,7 +512,7 @@ fn response_or_corrected_click(response: &egui::Response) -> bool {
         .ctx
         .data(|data| data.get_temp::<Pos2>(corrected_click_id()))
     {
-        return response.rect.contains(position);
+        return response.interact_rect.shrink(0.5).contains(position);
     }
     response.clicked()
 }
