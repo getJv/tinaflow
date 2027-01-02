@@ -465,6 +465,88 @@ struct Uninstall {
     confirming: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UninstallComponent {
+    Package,
+    Autostart,
+    Config,
+    History,
+    Models,
+    Cache,
+}
+
+#[derive(Clone, Copy)]
+struct UninstallItem {
+    component: UninstallComponent,
+    title: &'static str,
+    detail: &'static str,
+}
+
+const UNINSTALL_ITEMS: [UninstallItem; 6] = [
+    UninstallItem {
+        component: UninstallComponent::Package,
+        title: "Tinaflow installation",
+        detail: "Remove the installed app and command.",
+    },
+    UninstallItem {
+        component: UninstallComponent::Autostart,
+        title: "Start at login",
+        detail: "Remove the automatic startup entry.",
+    },
+    UninstallItem {
+        component: UninstallComponent::Config,
+        title: "Configuration and hotkey",
+        detail: "Remove saved preferences and shortcut.",
+    },
+    UninstallItem {
+        component: UninstallComponent::History,
+        title: "Transcriptions and logs",
+        detail: "Delete dictated text and diagnostic logs.",
+    },
+    UninstallItem {
+        component: UninstallComponent::Models,
+        title: "Speech models and data",
+        detail: "Remove downloaded models and app data.",
+    },
+    UninstallItem {
+        component: UninstallComponent::Cache,
+        title: "Temporary files and cache",
+        detail: "Clear cached files and temporary recordings.",
+    },
+];
+
+fn uninstall_option_mut(
+    options: &mut UninstallOptions,
+    component: UninstallComponent,
+) -> &mut bool {
+    match component {
+        UninstallComponent::Package => &mut options.remove_package,
+        UninstallComponent::Autostart => &mut options.remove_autostart,
+        UninstallComponent::Config => &mut options.remove_config,
+        UninstallComponent::History => &mut options.remove_history_and_logs,
+        UninstallComponent::Models => &mut options.remove_models_and_data,
+        UninstallComponent::Cache => &mut options.remove_cache,
+    }
+}
+
+fn uninstall_option(options: &UninstallOptions, component: UninstallComponent) -> bool {
+    match component {
+        UninstallComponent::Package => options.remove_package,
+        UninstallComponent::Autostart => options.remove_autostart,
+        UninstallComponent::Config => options.remove_config,
+        UninstallComponent::History => options.remove_history_and_logs,
+        UninstallComponent::Models => options.remove_models_and_data,
+        UninstallComponent::Cache => options.remove_cache,
+    }
+}
+
+fn selected_uninstall_count(options: &UninstallOptions) -> usize {
+    UNINSTALL_ITEMS
+        .iter()
+        .filter(|item| uninstall_option(options, item.component))
+        .count()
+}
+
 impl Default for Uninstall {
     fn default() -> Self {
         Self {
@@ -934,51 +1016,35 @@ fn uninstall_view(
             .inner;
     }
     ui.label(RichText::new("Choose what to remove from this computer.").color(MUTED));
-    let options = &mut state.options;
-    for (value, title, detail) in [
-        (
-            &mut options.remove_package,
-            "Tinaflow installation",
-            "Remove the installed app and command.",
-        ),
-        (
-            &mut options.remove_autostart,
-            "Start at login",
-            "Remove the automatic startup entry.",
-        ),
-        (
-            &mut options.remove_config,
-            "Configuration and hotkey",
-            "Remove saved preferences and shortcut.",
-        ),
-        (
-            &mut options.remove_history_and_logs,
-            "Transcriptions and logs",
-            "Delete dictated text and diagnostic logs.",
-        ),
-        (
-            &mut options.remove_models_and_data,
-            "Speech models and data",
-            "Remove downloaded models and app data.",
-        ),
-        (
-            &mut options.remove_cache,
-            "Temporary files and cache",
-            "Clear cached files and temporary recordings.",
-        ),
-    ] {
-        card().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.spacing_mut().interact_size.y = 19.0;
-            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0_f32, MUTED);
-            ui.checkbox(value, RichText::new(title).strong());
-            ui.horizontal(|ui| {
-                ui.add_space(23.0);
-                ui.label(RichText::new(detail).size(12.0).color(MUTED));
-            });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("REMOVE COMPONENTS")
+                .size(11.0)
+                .color(ACCENT)
+                .strong(),
+        );
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} of {} selected",
+                    selected_uninstall_count(&state.options),
+                    UNINSTALL_ITEMS.len()
+                ))
+                .size(12.0)
+                .color(MUTED),
+            );
         });
+    });
+    ui.add_space(4.0);
+    let options = &mut state.options;
+    for item in UNINSTALL_ITEMS {
+        uninstall_row(ui, item, uninstall_option_mut(options, item.component));
+        ui.add_space(6.0);
     }
+    ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(4.0);
     match buttons(
         ui,
         "Uninstall…",
@@ -994,6 +1060,25 @@ fn uninstall_view(
         }
         action => action,
     }
+}
+
+fn uninstall_row(ui: &mut egui::Ui, item: UninstallItem, selected: &mut bool) {
+    Frame::new()
+        .fill(CARD)
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.checkbox(selected, "");
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(item.title).strong());
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(item.detail).size(12.0).color(MUTED));
+                });
+            });
+        });
 }
 
 fn card() -> Frame {
@@ -1163,6 +1248,30 @@ mod tests {
             Some(DisplayBackend::X11)
         );
         assert_eq!(DisplayBackend::detect(|_| false), None);
+    }
+
+    #[test]
+    fn uninstall_item_metadata_covers_six_balanced_rows() {
+        assert_eq!(UNINSTALL_ITEMS.len(), 6);
+        assert_eq!(
+            UNINSTALL_ITEMS.map(|item| item.component),
+            [
+                UninstallComponent::Package,
+                UninstallComponent::Autostart,
+                UninstallComponent::Config,
+                UninstallComponent::History,
+                UninstallComponent::Models,
+                UninstallComponent::Cache,
+            ]
+        );
+        assert!(UNINSTALL_ITEMS
+            .iter()
+            .all(|item| !item.title.is_empty() && !item.detail.is_empty()));
+        let complete = UninstallOptions::complete();
+        assert_eq!(selected_uninstall_count(&complete), UNINSTALL_ITEMS.len());
+        assert!(UNINSTALL_ITEMS
+            .iter()
+            .all(|item| uninstall_option(&complete, item.component)));
     }
 
     #[test]
