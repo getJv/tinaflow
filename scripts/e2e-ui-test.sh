@@ -79,12 +79,12 @@ done
 
 install_deps() {
     sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        xvfb openbox xdotool x11-utils x11-apps imagemagick dbus-x11 \
+        xvfb openbox xdotool x11-utils x11-apps xauth imagemagick dbus-x11 \
         python3 python3-tk python3-dbus python3-gi python3-pil python3-xlib
 }
 
 missing_commands=()
-for command_name in Xvfb openbox xdotool xprop xwininfo xdpyinfo import dbus-run-session python3; do
+for command_name in Xvfb openbox xdotool xprop xwininfo xdpyinfo import dbus-run-session xauth python3; do
     if ! command -v "$command_name" >/dev/null 2>&1; then
         missing_commands+=("$command_name")
     fi
@@ -109,7 +109,7 @@ if ((${#missing_commands[@]} || ${#missing_python[@]})); then
         }
     else
         echo "Missing E2E dependencies: ${missing_commands[*]} ${missing_python[*]}" >&2
-        echo "Install them with: sudo apt-get install xvfb openbox xdotool x11-utils x11-apps imagemagick dbus-x11 python3-tk python3-dbus python3-gi python3-pil python3-xlib" >&2
+        echo "Install them with: sudo apt-get install xvfb openbox xdotool x11-utils x11-apps xauth imagemagick dbus-x11 python3-tk python3-dbus python3-gi python3-pil python3-xlib" >&2
         echo "Or rerun with --install-deps." >&2
         exit 2
     fi
@@ -125,6 +125,7 @@ RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"
 RUN_DIR="$OUT_DIR/$RUN_ID"
 mkdir -p "$RUN_DIR/control" "$RUN_DIR/xdg/config" "$RUN_DIR/xdg/data" "$RUN_DIR/xdg/state" "$RUN_DIR/xdg/cache"
 ln -sfn "$RUN_DIR" "$OUT_DIR/latest"
+export XAUTHORITY="$RUN_DIR/Xauthority"
 
 if ((BUILD_DEB)); then
     ./packaging/deb/build-deb.sh >"$RUN_DIR/deb-build.log" 2>&1
@@ -366,7 +367,13 @@ start_x11() {
         fi
     done
     [[ -n $DISPLAY_NUM ]] || fatal_infrastructure "no free X display number was available"
-    Xvfb ":$DISPLAY_NUM" -screen 0 1280x800x24 -nolisten tcp >"$RUN_DIR/xvfb.log" 2>&1 &
+    local cookie
+    cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+    : >"$XAUTHORITY"
+    chmod 600 "$XAUTHORITY"
+    xauth -q -f "$XAUTHORITY" add ":$DISPLAY_NUM" . "$cookie" 2>>"$RUN_DIR/xvfb.log" || \
+        fatal_infrastructure "could not create the isolated X11 authority cookie"
+    Xvfb ":$DISPLAY_NUM" -screen 0 1280x800x24 -nolisten tcp -auth "$XAUTHORITY" >"$RUN_DIR/xvfb.log" 2>&1 &
     xvfb_pid=$!
     export DISPLAY=":$DISPLAY_NUM"
     for _ in $(seq 1 100); do
