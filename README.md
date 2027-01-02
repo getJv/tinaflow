@@ -30,7 +30,18 @@ makepkg -si
 
 The package depends on PipeWire. Install `wtype` and `wl-clipboard` for
 typing and clipboard support on Sway, or `xdotool` and `xclip` on X11.
-`zenity` is optional for tray dialogs.
+
+### Tray popovers
+
+Use the tray menu to change your hotkey, copy recent transcriptions, or
+choose components to uninstall. The dark popover opens near the pointer
+on X11 (including XWayland when available). On native Wayland without
+XWayland, the compositor controls window placement. Press Esc or click
+away to dismiss a focused popover.
+
+The Rust UI uses your desktop's OpenGL runtime; no extra development
+headers are needed. Tinaflow only tries `zenity` if there is no display
+or the native popover cannot initialize.
 
 ## Usage
 
@@ -71,7 +82,7 @@ Use the shortcut or `tinaflow toggle` to start recording, then run
 | `tinaflow-stt` | TinyASR model management and transcription. |
 | `tinaflow-platform` | Linux desktop detection, hotkeys, text delivery, and installation helpers. |
 | `tinaflow-tray` | Status tray icon and menu. |
-| `tinaflow-ui-cosmic` | Native dialogs for hotkeys, history, and uninstall. |
+| `tinaflow-ui-cosmic` | Floating tray popovers for hotkeys, history, and uninstall. |
 
 Run `cargo test --workspace --lib --bins` to test the workspace.
 
