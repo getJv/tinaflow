@@ -1069,14 +1069,11 @@ fn uninstall_row(ui: &mut egui::Ui, item: UninstallItem, selected: &mut bool) {
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            ui.checkbox(selected, RichText::new(item.title).strong());
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.checkbox(selected, "");
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(item.title).strong());
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(item.detail).size(12.0).color(MUTED));
-                });
+                ui.add_space(23.0);
+                ui.label(RichText::new(item.detail).size(12.0).color(MUTED));
             });
         });
 }
