@@ -1,5 +1,7 @@
 Package: tinaflow
+X-Release-Please-Start: x-release-please-start-version
 Version: 0.1.0
+X-Release-Please-End: x-release-please-end
 Section: utils
 Priority: optional
 Maintainer: Jhonatan Morais <2864961+getJv@users.noreply.github.com>
