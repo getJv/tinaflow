@@ -7,7 +7,7 @@ use std::{
         mpsc, Arc, Condvar, Mutex, OnceLock,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Local};
@@ -54,7 +54,7 @@ impl Page {
             match self {
                 Self::Hotkey => 360.0,
                 Self::History => 500.0,
-                Self::Uninstall => 570.0,
+                Self::Uninstall => 740.0,
             },
         )
     }
@@ -420,15 +420,18 @@ impl eframe::App for RuntimeApp {
 
 fn show_window(ctx: &egui::Context, page: Page, anchor: Option<&Anchor>) {
     let mut size = page.size();
-    if let Some(anchor) = anchor {
+    let position = anchor.map(|anchor| {
         let (position, anchored_size) = anchor.layout(size, ctx.pixels_per_point());
         size = anchored_size;
-        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
-    }
+        position
+    });
     ctx.send_viewport_cmd(ViewportCommand::Title(page.title().into()));
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
     ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+    if let Some(position) = position {
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
+    }
     ctx.send_viewport_cmd(ViewportCommand::Focus);
     ctx.request_repaint();
 }
@@ -602,6 +605,7 @@ struct Popover {
     view: View,
     dismissal: Dismissal,
     anchor: Option<Anchor>,
+    anchor_until: Option<Instant>,
     issue: Option<String>,
     removal: Option<thread::JoinHandle<Result<bool, UiError>>>,
     outcome: Result<bool, UiError>,
@@ -629,6 +633,9 @@ impl Popover {
             page,
             view,
             dismissal: Dismissal::default(),
+            anchor_until: anchor
+                .as_ref()
+                .map(|_| Instant::now() + Duration::from_secs(2)),
             anchor,
             issue,
             removal: None,
@@ -656,6 +663,7 @@ impl Popover {
                 i.key_pressed(egui::Key::Escape),
             )
         });
+        self.reapply_anchor(ctx);
         if self.finish_removal(ctx) {
             return true;
         }
@@ -710,6 +718,20 @@ impl Popover {
                     });
             });
         action.is_some_and(|action| self.act(action))
+    }
+
+    fn reapply_anchor(&mut self, ctx: &egui::Context) {
+        let Some(until) = self.anchor_until else {
+            return;
+        };
+        if Instant::now() >= until {
+            self.anchor_until = None;
+            return;
+        }
+        if let Some(anchor) = &self.anchor {
+            let (position, _) = anchor.layout(self.page.size(), ctx.pixels_per_point());
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
+        }
     }
 
     fn finish_removal(&mut self, ctx: &egui::Context) -> bool {
@@ -1066,11 +1088,12 @@ fn uninstall_row(ui: &mut egui::Ui, item: UninstallItem, selected: &mut bool) {
     Frame::new()
         .fill(CARD)
         .corner_radius(10)
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().interact_size.y = 24.0;
             ui.checkbox(selected, RichText::new(item.title).strong());
-            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.add_space(23.0);
                 ui.label(RichText::new(item.detail).size(12.0).color(MUTED));
