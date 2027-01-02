@@ -808,8 +808,7 @@ impl Popover {
         let corrected_click =
             self.track_corrected_click(frame, ctx.pixels_per_point(), &pointer_buttons);
         set_corrected_click(ctx, corrected_click);
-        let viewport_height =
-            ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.height()));
+        let viewport_height = ctx.input(|input| input.screen_rect().height());
         if self.revealed {
             if focused {
                 self.focus_until = None;
@@ -1069,7 +1068,7 @@ fn copy(platform: &PlatformEnv, text: &str) -> Result<(), PlatformError> {
 fn fixed_height_view(
     ui: &mut egui::Ui,
     page: Page,
-    viewport_height: Option<f32>,
+    viewport_height: f32,
     content: impl FnOnce(&mut egui::Ui) -> Option<Action>,
 ) -> Option<Action> {
     // Compact pages normally avoid scrolling so their first painted frame has
@@ -1088,8 +1087,8 @@ fn fixed_height_view(
     }
 }
 
-fn fixed_view_needs_scroll(page: Page, viewport_height: Option<f32>) -> bool {
-    viewport_height.is_some_and(|height| height + 0.5 < page.size().y)
+fn fixed_view_needs_scroll(page: Page, viewport_height: f32) -> bool {
+    viewport_height + 0.5 < page.size().y
 }
 
 fn configure_style(ctx: &egui::Context) {
@@ -2004,10 +2003,9 @@ mod tests {
 
     #[test]
     fn compact_fixed_views_scroll_only_below_their_design_height() {
-        assert!(!fixed_view_needs_scroll(Page::Uninstall, Some(396.0)));
-        assert!(!fixed_view_needs_scroll(Page::Uninstall, None));
-        assert!(fixed_view_needs_scroll(Page::Uninstall, Some(395.0)));
-        assert!(fixed_view_needs_scroll(Page::Hotkey, Some(250.0)));
+        assert!(!fixed_view_needs_scroll(Page::Uninstall, 396.0));
+        assert!(fixed_view_needs_scroll(Page::Uninstall, 395.0));
+        assert!(fixed_view_needs_scroll(Page::Hotkey, 250.0));
     }
 
     #[test]
