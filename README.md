@@ -25,13 +25,31 @@ Recording uses PipeWire (`pw-record`) or ALSA (`arecord`).
 
 #### Test prereleases
 
-Maintainers can build a test package without tagging locally: open **Actions →
-Release Debian package → Run workflow**, keep the default `prerelease` channel
-or enter a tag such as `v0.1.0-rc.1`, and confirm. A channel creates a unique
-prerelease tag from the next patch version and workflow run number; an exact
-version tag is used as given.
-The workflow runs the tests, builds the `.deb`, generates `SHA256SUMS`, and
-uploads both to a GitHub prerelease.
+From a checkout on Debian or Pop!_OS, install the latest prerelease build of
+`main` with:
+
+```sh
+./scripts/local-install.sh
+```
+
+The script reuses a matching prerelease or in-progress workflow run when one
+exists. Otherwise it starts the **Release Debian package** workflow, waits for
+it, verifies `SHA256SUMS`, reinstalls the `.deb`, and runs `tinaflow setup`.
+Downloaded files stay in a temporary directory that is removed automatically.
+
+Useful options:
+
+```sh
+./scripts/local-install.sh --tag beta       # use another prerelease channel
+./scripts/local-install.sh --tag v0.1.0-rc.1 # use an exact tag
+./scripts/local-install.sh --force          # rebuild even if up to date
+./scripts/local-install.sh --no-setup       # install without running setup
+./scripts/local-install.sh --dry-run        # print the plan without changing anything
+```
+
+The script needs the authenticated GitHub CLI (`gh`), `apt`, `sudo`, and
+`sha256sum`. A channel creates a unique prerelease tag from the next patch
+version and workflow run number; an exact version tag is used as given.
 
 #### Build the package locally
 
