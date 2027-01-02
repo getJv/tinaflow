@@ -1,0 +1,14 @@
+[package]
+name = "tinaflow-ui-cosmic"
+version = "0.1.0"
+edition = "2021"
+
+[lints]
+workspace = true
+
+[dependencies]
+tempfile = "3"
+thiserror.workspace = true
+tinaflow-core = { path = "../tinaflow-core" }
+tinaflow-platform = { path = "../tinaflow-platform" }
+tracing.workspace = true

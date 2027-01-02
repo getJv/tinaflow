@@ -1,0 +1,11 @@
+[package]
+name = "tinaflow-tray"
+version = "0.1.0"
+edition = "2021"
+
+[lints]
+workspace = true
+
+[dependencies]
+ksni.workspace = true
+tinaflow-core = { path = "../tinaflow-core" }
