@@ -27,6 +27,7 @@ use crate::{
 
 pub async fn run(paths: XdgPaths, platform: PlatformEnv) -> Result<()> {
     tinaflow_core::init_tracing("info")?;
+    tinaflow_ui_cosmic::prewarm_popovers();
     let (config, transcriber) = setup::prepare(&paths, platform)?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;

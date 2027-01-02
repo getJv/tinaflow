@@ -1,7 +1,10 @@
 use std::{
     cell::RefCell,
     env, io,
-    sync::{atomic::Ordering, mpsc, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Condvar, Mutex, OnceLock,
+    },
     thread,
     time::Duration,
 };
@@ -79,8 +82,125 @@ impl DisplayBackend {
 struct Request {
     frontend: NativeDialogFrontend,
     page: Page,
-    backend: DisplayBackend,
+    anchor: Option<Anchor>,
+    view: Result<View, UiError>,
     reply: mpsc::Sender<NativeResult>,
+}
+
+type ContextState = Arc<(Mutex<Option<Result<egui::Context, String>>>, Condvar)>;
+
+struct Runtime {
+    sender: mpsc::Sender<Request>,
+    context: ContextState,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Runtime {
+    fn start() -> Option<Self> {
+        let (sender, receiver) = mpsc::channel();
+        let context: ContextState = Arc::new((Mutex::new(None), Condvar::new()));
+        let thread_context = Arc::clone(&context);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let thread_stopped = Arc::clone(&stopped);
+        thread::Builder::new()
+            .name("tinaflow-popover".into())
+            .spawn(move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_event_loop(receiver, thread_context);
+                }));
+                thread_stopped.store(true, Ordering::Relaxed);
+            })
+            .ok()?;
+        Some(Self {
+            sender,
+            context,
+            stopped,
+        })
+    }
+
+    fn context(&self) -> Option<egui::Context> {
+        let (lock, ready) = &*self.context;
+        let mut state = lock.lock().ok()?;
+        loop {
+            if let Some(result) = state.as_ref() {
+                return match result {
+                    Ok(context) => Some(context.clone()),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not initialize the native tray popover");
+                        None
+                    }
+                };
+            }
+            if self.stopped.load(Ordering::Relaxed) {
+                tracing::warn!("native popover worker stopped before initializing");
+                return None;
+            }
+            let (next, _) = ready.wait_timeout(state, Duration::from_millis(100)).ok()?;
+            state = next;
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+}
+
+fn runtime() -> Option<&'static Runtime> {
+    static RUNTIME: OnceLock<Option<Runtime>> = OnceLock::new();
+    RUNTIME.get_or_init(Runtime::start).as_ref()
+}
+
+pub(super) fn prewarm() {
+    if DisplayBackend::detect(|name| env::var(name).is_ok_and(|value| !value.is_empty())).is_some()
+    {
+        runtime();
+    }
+}
+
+fn publish_context(context: &ContextState, value: Result<egui::Context, String>) {
+    let (lock, ready) = &**context;
+    if let Ok(mut state) = lock.lock() {
+        if state.is_none() {
+            *state = Some(value);
+            ready.notify_all();
+        }
+    }
+}
+
+fn run_event_loop(receiver: mpsc::Receiver<Request>, context: ContextState) {
+    let viewport = ViewportBuilder::default()
+        .with_app_id("tinaflow-popover")
+        .with_title("Tinaflow")
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_transparent(true)
+        .with_taskbar(false)
+        .with_always_on_top()
+        .with_window_type(egui::X11WindowType::Dialog)
+        .with_mouse_passthrough(true)
+        .with_visible(false)
+        .with_inner_size(vec2(1.0, 1.0));
+    let options = eframe::NativeOptions {
+        viewport,
+        event_loop_builder: Some(Box::new(|builder| {
+            EventLoopBuilderExtX11::with_any_thread(builder, true);
+            EventLoopBuilderExtWayland::with_any_thread(builder, true);
+        })),
+        ..Default::default()
+    };
+    let creation_context = Arc::clone(&context);
+    let result = eframe::run_native(
+        "Tinaflow",
+        options,
+        Box::new(move |creation| {
+            configure_style(&creation.egui_ctx);
+            publish_context(&creation_context, Ok(creation.egui_ctx.clone()));
+            Ok(Box::new(RuntimeApp::new(receiver)))
+        }),
+    );
+    if let Err(error) = result {
+        publish_context(&context, Err(error.to_string()));
+    }
 }
 
 pub(super) fn open(frontend: &NativeDialogFrontend, page: Page) -> NativeResult {
@@ -89,39 +209,49 @@ pub(super) fn open(frontend: &NativeDialogFrontend, page: Page) -> NativeResult 
     }
     let backend =
         DisplayBackend::detect(|name| env::var(name).is_ok_and(|value| !value.is_empty()))?;
-
-    // eframe caches winit's process-wide event loop on the thread that created it.
-    static WORKER: OnceLock<Option<mpsc::Sender<Request>>> = OnceLock::new();
-    let worker = WORKER.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel::<Request>();
-        match thread::Builder::new()
-            .name("tinaflow-popover".into())
-            .spawn(move || {
-                for request in receiver {
-                    let result = show(request.frontend, request.page, request.backend);
-                    let _ = request.reply.send(result);
-                }
-            }) {
-            Ok(_) => Some(sender),
-            Err(error) => {
-                tracing::warn!(%error, "could not start the native popover thread");
-                None
-            }
-        }
-    });
+    let runtime = runtime()?;
+    let anchor = match backend {
+        DisplayBackend::Wayland => None,
+        DisplayBackend::X11 => Anchor::query_x11(),
+    };
+    let view = View::load(frontend, page);
+    let context = runtime.context()?;
     let (reply, result) = mpsc::channel();
-    worker
-        .as_ref()?
+    runtime
+        .sender
         .send(Request {
             frontend: frontend.clone(),
             page,
-            backend,
+            anchor,
+            view,
             reply,
         })
         .ok()?;
-    receive_outcome(result)
+    context.request_repaint();
+    receive_runtime_outcome(result, runtime)
 }
 
+fn receive_runtime_outcome(
+    result: mpsc::Receiver<NativeResult>,
+    runtime: &Runtime,
+) -> NativeResult {
+    loop {
+        match result.recv_timeout(Duration::from_millis(100)) {
+            Ok(outcome) => return outcome,
+            Err(mpsc::RecvTimeoutError::Timeout) if runtime.stopped() => {
+                tracing::warn!("native popover worker stopped before replying");
+                return None;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                tracing::warn!("native popover worker stopped before replying");
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 fn receive_outcome(result: mpsc::Receiver<NativeResult>) -> NativeResult {
     match result.recv() {
         Ok(outcome) => outcome,
@@ -132,72 +262,94 @@ fn receive_outcome(result: mpsc::Receiver<NativeResult>) -> NativeResult {
     }
 }
 
-fn show(frontend: NativeDialogFrontend, page: Page, backend: DisplayBackend) -> NativeResult {
-    if frontend.cancelled.load(Ordering::Relaxed) {
-        return Some(Ok(false));
+struct RuntimeApp {
+    receiver: mpsc::Receiver<Request>,
+    active: Option<Popover>,
+}
+
+impl RuntimeApp {
+    fn new(receiver: mpsc::Receiver<Request>) -> Self {
+        Self {
+            receiver,
+            active: None,
+        }
     }
 
-    let anchor = match backend {
-        DisplayBackend::Wayland => None,
-        DisplayBackend::X11 => Anchor::query_x11(),
-    };
-    let mut viewport = ViewportBuilder::default()
-        .with_app_id("tinaflow-popover")
-        .with_title(page.title())
-        .with_decorations(false)
-        .with_resizable(false)
-        .with_transparent(true)
-        .with_taskbar(false)
-        .with_always_on_top()
-        .with_window_type(egui::X11WindowType::Dialog)
-        .with_inner_size(page.size());
-    if let Some(anchor) = &anchor {
-        let (position, size) = anchor.layout(page.size(), 1.0);
-        viewport = viewport.with_position(position).with_inner_size(size);
-    }
-    let options = eframe::NativeOptions {
-        viewport,
-        event_loop_builder: Some(Box::new(|builder| {
-            EventLoopBuilderExtX11::with_any_thread(builder, true);
-            EventLoopBuilderExtWayland::with_any_thread(builder, true);
-        })),
-        ..Default::default()
-    };
-    let mut opened = false;
-    let mut outcome = Ok(false);
-    match eframe::run_native(
-        "Tinaflow",
-        options,
-        Box::new(|creation| {
-            opened = true;
-            configure_style(&creation.egui_ctx);
-            let (view, issue) = match View::load(&frontend, page) {
-                Ok(view) => (view, None),
-                Err(error) => {
-                    let issue = error.to_string();
-                    outcome = Err(error);
-                    (View::LoadError, Some(issue))
-                }
-            };
-            Ok(Box::new(Popover {
-                view,
-                frontend,
-                page,
-                anchor,
-                dismissal: Dismissal::default(),
-                issue,
-                removal: None,
-                outcome: &mut outcome,
-            }))
-        }),
-    ) {
-        Ok(()) => Some(outcome),
-        Err(error) if !opened => {
-            tracing::warn!(%error, "could not initialize the native tray popover");
-            None
+    fn receive(&mut self, ctx: &egui::Context) {
+        if self.active.is_some() {
+            return;
         }
-        Err(error) => Some(Err(io::Error::other(error.to_string()).into())),
+        let Ok(request) = self.receiver.try_recv() else {
+            return;
+        };
+        if request.frontend.cancelled.load(Ordering::Relaxed) {
+            let _ = request.reply.send(Some(Ok(false)));
+            return;
+        }
+        let popover = Popover::new(request);
+        show_window(ctx, popover.page, popover.anchor.as_ref());
+        self.active = Some(popover);
     }
+
+    fn close_active(&mut self, ctx: &egui::Context) {
+        if let Some(popover) = self.active.take() {
+            popover.finish();
+        }
+        hide_window(ctx);
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for RuntimeApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive(ctx);
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if close_requested {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if self
+                .active
+                .as_ref()
+                .is_some_and(|popover| popover.close_behavior() == CloseBehavior::CloseNow)
+            {
+                self.close_active(ctx);
+                return;
+            }
+        }
+        if self.active.is_none() {
+            hide_window(ctx);
+            return;
+        }
+        let should_close = self.active.as_mut().expect("active popover").update(ctx);
+        if should_close {
+            self.close_active(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+}
+
+fn show_window(ctx: &egui::Context, page: Page, anchor: Option<&Anchor>) {
+    let mut size = page.size();
+    if let Some(anchor) = anchor {
+        let (position, anchored_size) = anchor.layout(size, ctx.pixels_per_point());
+        size = anchored_size;
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
+    }
+    ctx.send_viewport_cmd(ViewportCommand::Title(page.title().into()));
+    ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+    ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
+    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(ViewportCommand::Focus);
+    ctx.request_repaint();
+}
+
+fn hide_window(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(true));
 }
 
 #[derive(Default)]
@@ -270,7 +422,13 @@ impl View {
     }
 }
 
-struct Popover<'a> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseBehavior {
+    CloseNow,
+    StayOpen,
+}
+
+struct Popover {
     frontend: NativeDialogFrontend,
     page: Page,
     view: View,
@@ -278,19 +436,52 @@ struct Popover<'a> {
     anchor: Option<Anchor>,
     issue: Option<String>,
     removal: Option<thread::JoinHandle<Result<bool, UiError>>>,
-    outcome: &'a mut Result<bool, UiError>,
+    outcome: Result<bool, UiError>,
+    reply: mpsc::Sender<NativeResult>,
 }
 
-#[derive(Clone, Copy)]
-enum Action {
-    Close,
-    SaveHotkey,
-    Copy(usize),
-    Remove,
-}
+impl Popover {
+    fn new(request: Request) -> Self {
+        let Request {
+            frontend,
+            page,
+            anchor,
+            view,
+            reply,
+        } = request;
+        let (view, issue, outcome) = match view {
+            Ok(view) => (view, None, Ok(false)),
+            Err(error) => {
+                let issue = error.to_string();
+                (View::LoadError, Some(issue), Err(error))
+            }
+        };
+        Self {
+            frontend,
+            page,
+            view,
+            dismissal: Dismissal::default(),
+            anchor,
+            issue,
+            removal: None,
+            outcome,
+            reply,
+        }
+    }
 
-impl eframe::App for Popover<'_> {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn finish(self) {
+        let _ = self.reply.send(Some(self.outcome));
+    }
+
+    fn close_behavior(&self) -> CloseBehavior {
+        if self.removal.is_some() {
+            CloseBehavior::StayOpen
+        } else {
+            CloseBehavior::CloseNow
+        }
+    }
+
+    fn update(&mut self, ctx: &egui::Context) -> bool {
         let (focused, escape) = ctx.input(|i| {
             (
                 i.viewport().focused.unwrap_or(false),
@@ -298,10 +489,7 @@ impl eframe::App for Popover<'_> {
             )
         });
         if self.finish_removal(ctx) {
-            return;
-        }
-        if self.removal.is_some() && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            return true;
         }
         if self.removal.is_none()
             && self.dismissal.should_close(
@@ -310,16 +498,9 @@ impl eframe::App for Popover<'_> {
                 self.frontend.cancelled.load(Ordering::Relaxed),
             )
         {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-            return;
+            return true;
         }
-        ctx.request_repaint_after(Duration::from_millis(100));
 
-        if let Some(anchor) = self.anchor.take() {
-            let (position, size) = anchor.layout(self.page.size(), ctx.pixels_per_point());
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
-        }
         let mut action = None;
         egui::CentralPanel::default()
             .frame(
@@ -360,17 +541,9 @@ impl eframe::App for Popover<'_> {
                         action = action.or(body);
                     });
             });
-        if let Some(action) = action {
-            self.act(ctx, action);
-        }
+        action.is_some_and(|action| self.act(action))
     }
 
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0; 4]
-    }
-}
-
-impl Popover<'_> {
     fn finish_removal(&mut self, ctx: &egui::Context) -> bool {
         if !self.removal.as_ref().is_some_and(|job| job.is_finished()) {
             return false;
@@ -385,8 +558,7 @@ impl Popover<'_> {
             });
         match result {
             Ok(removed) => {
-                *self.outcome = Ok(removed);
-                ctx.send_viewport_cmd(ViewportCommand::Close);
+                self.outcome = Ok(removed);
                 true
             }
             Err(error) => {
@@ -399,27 +571,23 @@ impl Popover<'_> {
         }
     }
 
-    fn act(&mut self, ctx: &egui::Context, action: Action) {
+    fn act(&mut self, action: Action) -> bool {
         self.issue = None;
-        let result = match (action, &mut self.view) {
-            (Action::Close, _) => {
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-                return;
-            }
+        if matches!(action, Action::Close) {
+            return true;
+        }
+        let close_on_success = matches!(action, Action::SaveHotkey);
+        let result: Result<Option<String>, UiError> = match (action, &mut self.view) {
             (Action::SaveHotkey, View::Hotkey(editor)) => self
                 .frontend
-                .save_hotkey(&mut editor.current, &editor.input)
-                .map(|hint| {
-                    if let Some(hint) = hint {
-                        self.view = View::HotkeyHint(hint);
-                    } else {
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                }),
+                .save_hotkey(&mut editor.current, &editor.input),
             (Action::Copy(index), View::History(history)) => {
                 history.copied = None;
                 copy(&self.frontend.platform, &history.entries[index].text)
-                    .map(|()| history.copied = Some(index))
+                    .map(|()| {
+                        history.copied = Some(index);
+                        None
+                    })
                     .map_err(UiError::from)
             }
             (Action::Remove, View::Uninstall(uninstall)) if uninstall.confirming => {
@@ -430,15 +598,30 @@ impl Popover<'_> {
                     .spawn(move || {
                         frontend.remove(options, unregister_gnome_hotkey, remove_installed_package)
                     })
-                    .map(|job| self.removal = Some(job))
+                    .map(|job| {
+                        self.removal = Some(job);
+                        None
+                    })
                     .map_err(UiError::from)
             }
-            _ => return,
+            _ => return false,
         };
-        if let Err(error) = result {
-            self.issue = Some(error.to_string());
+        match result {
+            Ok(Some(hint)) => self.view = View::HotkeyHint(hint),
+            Ok(None) if close_on_success => return true,
+            Ok(None) => {}
+            Err(error) => self.issue = Some(error.to_string()),
         }
+        false
     }
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Close,
+    SaveHotkey,
+    Copy(usize),
+    Remove,
 }
 
 fn copy(platform: &PlatformEnv, text: &str) -> Result<(), PlatformError> {
@@ -753,6 +936,18 @@ mod tests {
         )
     }
 
+    fn popover(home: &TempDir) -> (Popover, mpsc::Receiver<NativeResult>) {
+        let (reply, result) = mpsc::channel();
+        let request = Request {
+            frontend: frontend(home),
+            page: Page::Uninstall,
+            anchor: None,
+            view: Ok(View::Uninstall(Uninstall::default())),
+            reply,
+        };
+        (Popover::new(request), result)
+    }
+
     #[test]
     fn waits_for_initial_focus_then_dismisses_on_focus_loss() {
         let mut dismissal = Dismissal::default();
@@ -772,6 +967,41 @@ mod tests {
     }
 
     #[test]
+    fn finishing_a_popover_replies_without_waiting_for_another_frame() {
+        let home = tempfile::tempdir().unwrap();
+        let (popover, result) = popover(&home);
+        popover.finish();
+        assert!(matches!(result.try_recv(), Ok(Some(Ok(false)))));
+    }
+
+    #[test]
+    fn popover_close_is_immediate_only_when_no_removal_is_running() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut popover, _) = popover(&home);
+        assert_eq!(popover.close_behavior(), CloseBehavior::CloseNow);
+        popover.removal = Some(thread::spawn(|| -> Result<bool, UiError> { Ok(false) }));
+        assert_eq!(popover.close_behavior(), CloseBehavior::StayOpen);
+    }
+
+    #[test]
+    fn popover_close_preserves_the_initial_load_error() {
+        let home = tempfile::tempdir().unwrap();
+        let (reply, result) = mpsc::channel();
+        let request = Request {
+            frontend: frontend(&home),
+            page: Page::Hotkey,
+            anchor: None,
+            view: Err(UiError::EmptyHotkey),
+            reply,
+        };
+        Popover::new(request).finish();
+        assert!(matches!(
+            result.try_recv(),
+            Ok(Some(Err(UiError::EmptyHotkey)))
+        ));
+    }
+
+    #[test]
     fn native_worker_outcomes_preserve_cancellation_and_enable_fallback() {
         let (reply, result) = mpsc::channel();
         reply.send(Some(Ok(false))).unwrap();
@@ -784,6 +1014,19 @@ mod tests {
         let (reply, result) = mpsc::channel();
         drop(reply);
         assert!(receive_outcome(result).is_none());
+    }
+
+    #[test]
+    fn a_stopped_runtime_enables_fallback_instead_of_blocking() {
+        let (sender, _requests) = mpsc::channel();
+        let runtime = Runtime {
+            sender,
+            context: Arc::new((Mutex::new(None), Condvar::new())),
+            stopped: Arc::new(AtomicBool::new(true)),
+        };
+        assert!(runtime.context().is_none());
+        let (_reply, result) = mpsc::channel();
+        assert!(receive_runtime_outcome(result, &runtime).is_none());
     }
 
     #[test]
