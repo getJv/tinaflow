@@ -5,6 +5,8 @@ members = [
     "crates/tinaflow-core",
     "crates/tinaflow-platform",
     "crates/tinaflow-stt",
+    "crates/tinaflow-tray",
+    "crates/tinaflow-ui-cosmic",
 ]
 
 [workspace.dependencies]
