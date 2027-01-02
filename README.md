@@ -8,6 +8,33 @@ clipboard. The default models are downloaded on first run.
 
 ### Debian / Pop!_OS
 
+Download the `.deb` and `SHA256SUMS` for a release or prerelease from
+[GitHub Releases](https://github.com/getJv/tinaflow/releases). With the GitHub
+CLI, use the release tag shown on that page:
+
+```sh
+mkdir tinaflow-deb && cd tinaflow-deb
+tag=v0.1.0  # replace with the release tag
+gh release download "$tag" --repo getJv/tinaflow \
+    --pattern '*.deb' --pattern 'SHA256SUMS'
+sha256sum --check SHA256SUMS
+sudo apt install ./tinaflow_*.deb
+```
+
+Recording uses PipeWire (`pw-record`) or ALSA (`arecord`).
+
+#### Test prereleases
+
+Maintainers can build a test package without tagging locally: open **Actions →
+Release Debian package → Run workflow**, keep the default `prerelease` channel
+or enter a tag such as `v0.1.0-rc.1`, and confirm. A channel creates a unique
+prerelease tag from the next patch version and workflow run number; an exact
+version tag is used as given.
+The workflow runs the tests, builds the `.deb`, generates `SHA256SUMS`, and
+uploads both to a GitHub prerelease.
+
+#### Build the package locally
+
 From the repository root, with a current Rust toolchain, a C toolchain and
 `dpkg-deb`, run:
 
@@ -16,8 +43,7 @@ From the repository root, with a current Rust toolchain, a C toolchain and
 sudo apt install "./target/deb/tinaflow_0.1.0_$(dpkg --print-architecture).deb"
 ```
 
-Build on the distribution where you plan to install the package. Recording uses
-PipeWire (`pw-record`) or ALSA (`arecord`).
+Build on the distribution where you plan to install the package.
 
 ### Arch Linux / Sway
 

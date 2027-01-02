@@ -3,7 +3,21 @@ set -eu
 
 cd "$(dirname "$0")/../.."
 arch=$(dpkg --print-architecture)
-version=$(sed -n 's/^Version: //p' packaging/deb/control)
+version=${1:-${TINAFLOW_VERSION:-$(sed -n 's/^Version: //p' packaging/deb/control)}}
+
+case $version in
+    ""|*[!A-Za-z0-9.+~-]*)
+        echo "Invalid Debian package version: $version" >&2
+        exit 1
+        ;;
+esac
+case $version in
+    [0-9]*) ;;
+    *)
+        echo "Debian package version must start with a digit: $version" >&2
+        exit 1
+        ;;
+esac
 
 CARGO_TARGET_DIR="$PWD/target" cargo build --release --bin tinaflow --locked
 
@@ -22,7 +36,9 @@ install -Dm644 LICENSE "$stage/usr/share/doc/tinaflow/copyright"
 install -Dm644 NOTICE "$stage/usr/share/doc/tinaflow/NOTICE"
 
 install -d -m755 "$stage/DEBIAN"
-sed '/^X-Release-Please-/d' packaging/deb/control > "$stage/DEBIAN/control"
+sed -e '/^X-Release-Please-/d' \
+    -e "s/^Version: .*/Version: $version/" \
+    packaging/deb/control > "$stage/DEBIAN/control"
 chmod 0644 "$stage/DEBIAN/control"
 printf 'Architecture: %s\n' "$arch" >> "$stage/DEBIAN/control"
 dpkg-deb --build --root-owner-group "$stage" "target/deb/tinaflow_${version}_${arch}.deb"

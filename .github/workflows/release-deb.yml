@@ -1,0 +1,120 @@
+name: Release Debian package
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Prerelease tag or channel, such as prerelease or v0.1.0-rc.1
+        required: false
+        default: prerelease
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-deb
+  cancel-in-progress: false
+
+jobs:
+  deb:
+    name: Build and publish .deb
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release version
+        id: release
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          control_version=$(sed -n 's/^Version: //p' packaging/deb/control)
+
+          normalize_debian_version() {
+            local raw="$1"
+            raw="${raw#v}"
+            if [[ "$raw" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-([0-9A-Za-z.-]+)(\+[0-9A-Za-z.-]+)?$ ]]; then
+              local prerelease="${BASH_REMATCH[2]//-/.}"
+              printf '%s~%s%s' "${BASH_REMATCH[1]}" "$prerelease" "${BASH_REMATCH[3]}"
+            else
+              printf '%s' "$raw"
+            fi
+          }
+
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            tag="$GITHUB_REF_NAME"
+            version=$(normalize_debian_version "$tag")
+            if [[ "$tag" == *-* ]]; then
+              prerelease=true
+            else
+              prerelease=false
+            fi
+          else
+            input="${INPUT_TAG:-prerelease}"
+            if [[ "$input" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+              tag="$input"
+              if [[ "$tag" != v* ]]; then
+                tag="v$tag"
+              fi
+              version=$(normalize_debian_version "$tag")
+            else
+              IFS=. read -r major minor patch <<< "$control_version"
+              base_version="${major}.${minor}.$((patch + 1))"
+              channel=$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9.-]/-/g')
+              prerelease_id="${channel//-/.}"
+              if [[ -z "$prerelease_id" || "$prerelease_id" == "prerelease" ]]; then
+                prerelease_id=rc
+              fi
+              tag="v${base_version}-${prerelease_id}.${GITHUB_RUN_NUMBER}"
+              version="${base_version}~${prerelease_id}.${GITHUB_RUN_NUMBER}"
+            fi
+            prerelease=true
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run tests
+        run: cargo test --workspace --lib --bins
+
+      - name: Build Debian package
+        run: ./packaging/deb/build-deb.sh "${{ steps.release.outputs.version }}"
+
+      - name: Generate SHA256SUMS
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch=$(dpkg --print-architecture)
+          deb="target/deb/tinaflow_${{ steps.release.outputs.version }}_${arch}.deb"
+          test -f "$deb"
+          (cd target/deb && sha256sum "${deb##*/}" > SHA256SUMS)
+          echo "deb=$deb" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ steps.release.outputs.prerelease }}
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            ${{ steps.package.outputs.deb }}
+            target/deb/SHA256SUMS
