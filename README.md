@@ -40,7 +40,9 @@ From the repository root, with a current Rust toolchain, a C toolchain and
 
 ```sh
 ./packaging/deb/build-deb.sh
-sudo apt install "./target/deb/tinaflow_0.1.0_$(dpkg --print-architecture).deb"
+version=$(sed -n 's/^Version: //p' packaging/deb/control)
+sudo apt install \
+    "./target/deb/tinaflow_${version}_$(dpkg --print-architecture).deb"
 ```
 
 Build on the distribution where you plan to install the package.
@@ -96,7 +98,42 @@ Use the shortcut or `tinaflow toggle` to start recording, then run
 | `history` / `copy <id>` | List saved transcriptions or copy one to the clipboard. |
 | `desktop-info` | Show the detected desktop and session type. |
 | `install-autostart` | Enable autostart on login for the current user. |
-| `uninstall` | Preview removal; add `--apply` to stop the daemon and perform removal. Include `--all` to also remove history, logs, models, and data. |
+| `uninstall` | Preview removal; add `--apply` to stop the daemon and remove selected components. |
+
+## Configuration
+
+`tinaflow setup` creates `config.toml` in Tinaflow's XDG configuration
+directory, usually `~/.config/tinaflow/config.toml`. Run `tinaflow paths` to
+see the exact locations on your system. The daemon reads the file when it
+starts.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `hotkey` | `Super+Shift+D` | Dictation shortcut registered on GNOME. On other desktops, bind `tinaflow toggle` yourself. |
+| `confirm_stop_with_enter` | `true` | When true, run `tinaflow stop` to finish recording. When false, the same hotkey stops recording. |
+| `auto_copy_on_focus_failure` | `true` | Copy the transcription when typing at the cursor fails. |
+| `history_limit` | `200` | Maximum number of saved transcriptions. |
+| `stt.engine` | `tiny_asr` | Speech-to-text engine. Only `tiny_asr` is supported. |
+| `stt.language` | `auto` | Language code passed to TinyASR. Use `auto` for automatic detection. |
+| `stt.model_name` | `en-es-it-pt` | TinyASR model name. A custom `<name>.tzf` file must already exist in the models directory. |
+
+## Uninstall
+
+Run `tinaflow uninstall` to preview the removal plan. Add `--apply` to stop
+the daemon and remove the selected components. By default, this removes the
+installed package, autostart entry, configuration, and cache while keeping
+transcriptions, logs, speech models, and other data. Add `--all` to remove
+that data as well. To add only one group, use `--remove-history` for
+transcriptions and logs or `--remove-models` for speech models and data.
+Use `--keep-config`, `--keep-cache`, `--keep-autostart`, or `--keep-package`
+to keep a component that the default plan would remove.
+
+The tray uninstall dialog selects every component by default, including
+history and models. Clear any components you want to keep before confirming.
+
+System package removal calls `pkexec`; the desktop's Polkit agent handles
+authentication. If neither dpkg nor pacman has a Tinaflow package, uninstall
+removes `~/.local/bin/tinaflow` instead.
 
 ## Workspace
 
