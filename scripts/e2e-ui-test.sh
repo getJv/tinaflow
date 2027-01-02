@@ -188,7 +188,7 @@ elif ((USE_INSTALLED)); then
         exit 2
     fi
 elif [[ -z $BINARY ]]; then
-    cargo build --release --bin tinaflow --locked >"$RUN_DIR/cargo-build.log" 2>&1
+    cargo build --release --bin tinaflow --locked --target-dir "$ROOT/target" >"$RUN_DIR/cargo-build.log" 2>&1
     build_rc=$?
     if ((build_rc != 0)); then
         echo "Building Tinaflow failed; see $RUN_DIR/cargo-build.log" >&2
