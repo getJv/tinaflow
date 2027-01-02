@@ -5,6 +5,7 @@ set -u
 set -o pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+INVOCATION_CWD=$(pwd -P)
 HELPER="$ROOT/scripts/e2e-ui-x11-helper.py"
 OUT_DIR="$ROOT/target/e2e-ui"
 BINARY=""
@@ -76,6 +77,21 @@ while (($#)); do
             ;;
     esac
 done
+
+absolutize_path() {
+    case $1 in
+        /*) readlink -m "$1" ;;
+        *) readlink -m "$INVOCATION_CWD/$1" ;;
+    esac
+}
+
+if [[ -n $BINARY ]]; then
+    BINARY=$(absolutize_path "$BINARY")
+fi
+if [[ -n $DEB_PATH ]]; then
+    DEB_PATH=$(absolutize_path "$DEB_PATH")
+fi
+OUT_DIR=$(absolutize_path "$OUT_DIR")
 
 install_deps() {
     sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
