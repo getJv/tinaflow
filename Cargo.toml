@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/tinaflow-audio",
+    "crates/tinaflow-cli",
     "crates/tinaflow-core",
     "crates/tinaflow-platform",
     "crates/tinaflow-stt",

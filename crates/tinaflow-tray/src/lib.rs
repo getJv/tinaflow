@@ -22,7 +22,10 @@ impl TinaflowTray {
         state: DictationState,
         actions: Sender<TrayAction>,
     ) -> Result<TrayHandle, ksni::Error> {
-        TrayMethods::spawn(Self { state, actions }).await
+        Self { state, actions }
+            .assume_sni_available(true)
+            .spawn()
+            .await
     }
 }
 
