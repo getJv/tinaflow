@@ -808,6 +808,8 @@ impl Popover {
         let corrected_click =
             self.track_corrected_click(frame, ctx.pixels_per_point(), &pointer_buttons);
         set_corrected_click(ctx, corrected_click);
+        let viewport_height =
+            ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.height()));
         if self.revealed {
             if focused {
                 self.focus_until = None;
@@ -870,11 +872,23 @@ impl Popover {
                     ui.add_space(6.0);
                 }
                 let body = match &mut self.view {
-                    View::Hotkey(editor) => hotkey(ui, editor),
-                    View::HotkeyHint(hint) => hotkey_hint(ui, hint),
+                    View::Hotkey(editor) => {
+                        fixed_height_view(ui, self.page, viewport_height, |ui| hotkey(ui, editor))
+                    }
+                    View::HotkeyHint(hint) => {
+                        fixed_height_view(ui, self.page, viewport_height, |ui| {
+                            hotkey_hint(ui, hint)
+                        })
+                    }
                     View::History(history) => history_list(ui, history),
-                    View::Uninstall(_) if self.removal.is_some() => uninstall_removing(ui),
-                    View::Uninstall(uninstall) => uninstall_view(ui, uninstall, &mut self.issue),
+                    View::Uninstall(_) if self.removal.is_some() => {
+                        fixed_height_view(ui, self.page, viewport_height, uninstall_removing)
+                    }
+                    View::Uninstall(uninstall) => {
+                        fixed_height_view(ui, self.page, viewport_height, |ui| {
+                            uninstall_view(ui, uninstall, &mut self.issue)
+                        })
+                    }
                     View::LoadError => None,
                 };
                 action = action.or(body);
@@ -1050,6 +1064,29 @@ fn copy(platform: &PlatformEnv, text: &str) -> Result<(), PlatformError> {
     } else {
         copy_to_clipboard(platform, text)
     }
+}
+
+fn fixed_height_view(
+    ui: &mut egui::Ui,
+    page: Page,
+    viewport_height: Option<f32>,
+    content: impl FnOnce(&mut egui::Ui) -> Option<Action>,
+) -> Option<Action> {
+    // Compact pages normally avoid scrolling so their first painted frame has
+    // deterministic geometry. Very small work areas shrink the fixed window,
+    // and there scrolling is the only way to reach their footer controls.
+    if fixed_view_needs_scroll(page, viewport_height) {
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, content)
+            .inner
+    } else {
+        content(ui)
+    }
+}
+
+fn fixed_view_needs_scroll(page: Page, viewport_height: Option<f32>) -> bool {
+    viewport_height.is_some_and(|height| height + 0.5 < page.size().y)
 }
 
 fn configure_style(ctx: &egui::Context) {
@@ -1960,6 +1997,14 @@ mod tests {
         assert_eq!(Page::Hotkey.size(), vec2(380.0, 252.0));
         assert_eq!(Page::History.size(), vec2(380.0, 412.0));
         assert_eq!(Page::Uninstall.size(), vec2(380.0, 396.0));
+    }
+
+    #[test]
+    fn compact_fixed_views_scroll_only_below_their_design_height() {
+        assert!(!fixed_view_needs_scroll(Page::Uninstall, Some(396.0)));
+        assert!(!fixed_view_needs_scroll(Page::Uninstall, None));
+        assert!(fixed_view_needs_scroll(Page::Uninstall, Some(395.0)));
+        assert!(fixed_view_needs_scroll(Page::Hotkey, Some(250.0)));
     }
 
     #[test]
