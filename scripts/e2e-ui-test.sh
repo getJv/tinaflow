@@ -496,8 +496,8 @@ run_case() {
         while IFS= read -r image_failure; do
             [[ -n $image_failure ]] && add_failure "$image_failure"
         done < <(json_image_failures "$analysis" 2>/dev/null)
-        close_x=$((x + width - 32))
-        close_y=$((y + 30))
+        close_x=$((x + width - 27))
+        close_y=$((y + 26))
         click_point "$close_x" "$close_y" || {
             add_failure "$label: could not click the popover close button"
             return
@@ -511,9 +511,9 @@ run_case() {
     fi
 }
 
-run_case hotkey "Configure Hotkey" "Configure Hotkey" 454 360
-run_case history "STT History" "STT History" 454 500
-run_case uninstall "Uninstall" "Uninstall" 454 740
+run_case hotkey "Configure Hotkey" "Configure Hotkey" 380 252
+run_case history "STT History" "STT History" 380 412
+run_case uninstall "Uninstall" "Uninstall" 380 396
 
 log_hits="$RUN_DIR/error-scan.txt"
 {

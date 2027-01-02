@@ -12,25 +12,41 @@ use std::{
 
 use chrono::{DateTime, Local};
 use eframe::egui::{
-    self, vec2, Button, Color32, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Vec2,
-    ViewportBuilder, ViewportCommand,
+    self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Pos2, RichText,
+    ScrollArea, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportCommand,
 };
+use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use tinaflow_core::{Config, DeliveryStatus, HistoryEntry, UninstallOptions};
 use tinaflow_platform::{
     copy_to_clipboard, remove_installed_package, unregister_gnome_hotkey, PlatformEnv,
     PlatformError,
 };
 use winit::platform::{wayland::EventLoopBuilderExtWayland, x11::EventLoopBuilderExtX11};
+use x11rb::protocol::xproto::ConnectionExt as _;
 
 use super::{has_uninstall_selection, placement::Anchor, NativeDialogFrontend, UiError};
 
-const PANEL: Color32 = Color32::from_rgb(24, 28, 38);
-const CARD: Color32 = Color32::from_rgb(32, 38, 50);
-const LINE: Color32 = Color32::from_rgb(57, 67, 86);
-const TEXT: Color32 = Color32::from_rgb(238, 242, 252);
-const MUTED: Color32 = Color32::from_rgb(166, 179, 201);
-const ACCENT: Color32 = Color32::from_rgb(164, 198, 255);
-const ERROR: Color32 = Color32::from_rgb(255, 165, 163);
+const BG_PANEL: Color32 = Color32::from_rgb(20, 23, 31);
+const BG_SURFACE: Color32 = Color32::from_rgb(27, 31, 42);
+const BG_SURFACE_HOVER: Color32 = Color32::from_rgb(35, 40, 54);
+const BG_INPUT: Color32 = Color32::from_rgb(16, 19, 26);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(39, 45, 61);
+const DIVIDER: Color32 = Color32::from_rgb(34, 39, 54);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(240, 243, 249);
+const TEXT_SECONDARY: Color32 = Color32::from_rgb(156, 165, 184);
+const TEXT_MUTED: Color32 = Color32::from_rgb(110, 119, 139);
+const ACCENT_FILL: Color32 = Color32::from_rgb(43, 116, 228);
+const ACCENT_FILL_HOVER: Color32 = Color32::from_rgb(58, 130, 240);
+const ACCENT_TEXT: Color32 = Color32::from_rgb(104, 173, 255);
+const ACCENT_SUBTLE: Color32 = Color32::from_rgb(24, 38, 60);
+const ACCENT_BORDER: Color32 = Color32::from_rgb(43, 76, 126);
+const SUCCESS_TEXT: Color32 = Color32::from_rgb(62, 207, 142);
+const SUCCESS_SUBTLE: Color32 = Color32::from_rgb(21, 44, 36);
+const DANGER_FILL: Color32 = Color32::from_rgb(185, 50, 59);
+const DANGER_FILL_HOVER: Color32 = Color32::from_rgb(207, 61, 71);
+const DANGER_BORDER: Color32 = Color32::from_rgb(223, 90, 99);
+const DANGER_TEXT: Color32 = Color32::from_rgb(242, 116, 116);
+const DANGER_SUBTLE: Color32 = Color32::from_rgb(44, 24, 29);
 
 #[derive(Clone, Copy)]
 pub(super) enum Page {
@@ -50,11 +66,11 @@ impl Page {
 
     fn size(self) -> Vec2 {
         vec2(
-            454.0,
+            380.0,
             match self {
-                Self::Hotkey => 360.0,
-                Self::History => 500.0,
-                Self::Uninstall => 740.0,
+                Self::Hotkey => 252.0,
+                Self::History => 412.0,
+                Self::Uninstall => 396.0,
             },
         )
     }
@@ -232,12 +248,23 @@ pub(super) fn open(frontend: &NativeDialogFrontend, page: Page) -> NativeResult 
         let runtime = runtime()?;
         let context = runtime.context()?;
         runtime.sender.send(request).ok()?;
-        context.request_repaint();
+        wake_runtime(context);
         receive_runtime_outcome(result, runtime)
     } else {
         legacy_worker()?.send(request).ok()?;
         receive_outcome(result)
     }
+}
+
+fn wake_runtime(context: egui::Context) {
+    let _ = thread::Builder::new()
+        .name("tinaflow-popover-wake".into())
+        .spawn(move || {
+            for _ in 0..10 {
+                context.request_repaint();
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
 }
 
 fn receive_runtime_outcome(
@@ -372,8 +399,11 @@ impl RuntimeApp {
             let _ = request.reply.send(Some(Ok(false)));
             return;
         }
-        let popover = Popover::new(request);
-        show_window(ctx, popover.page, popover.anchor.as_ref());
+        let mut popover = Popover::new(request);
+        let (size, position) = window_layout(ctx, popover.page, popover.anchor.as_ref());
+        popover.window_size = size;
+        popover.window_position = position;
+        prepare_window(ctx, popover.page, size, position);
         self.active = Some(popover);
     }
 
@@ -387,7 +417,7 @@ impl RuntimeApp {
 }
 
 impl eframe::App for RuntimeApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.receive(ctx);
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested {
@@ -405,7 +435,20 @@ impl eframe::App for RuntimeApp {
             hide_window(ctx);
             return;
         }
-        let should_close = self.active.as_mut().expect("active popover").update(ctx);
+        let popover = self.active.as_mut().expect("active popover");
+        let should_close = popover.update(ctx, frame);
+        if !popover.revealed {
+            let size_ready = ctx
+                .input(|input| input.viewport().inner_rect.map(|rect| rect.size()))
+                .is_some_and(|size| (size - popover.window_size).length() < 2.0);
+            if size_ready || popover.prepare_started.elapsed() > Duration::from_secs(1) {
+                reveal_window(ctx, popover);
+                popover.revealed = true;
+                popover.revealed_at = Some(Instant::now());
+                popover.focus_until = Some(Instant::now() + Duration::from_secs(2));
+            }
+            ctx.request_repaint();
+        }
         if should_close {
             self.close_active(ctx);
         } else {
@@ -418,22 +461,80 @@ impl eframe::App for RuntimeApp {
     }
 }
 
-fn show_window(ctx: &egui::Context, page: Page, anchor: Option<&Anchor>) {
+fn window_layout(ctx: &egui::Context, page: Page, anchor: Option<&Anchor>) -> (Vec2, Option<Pos2>) {
     let mut size = page.size();
     let position = anchor.map(|anchor| {
         let (position, anchored_size) = anchor.layout(size, ctx.pixels_per_point());
         size = anchored_size;
         position
     });
+    (size, position)
+}
+
+fn prepare_window(ctx: &egui::Context, page: Page, size: Vec2, position: Option<Pos2>) {
     ctx.send_viewport_cmd(ViewportCommand::Title(page.title().into()));
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+    if let Some(position) = position {
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
+    }
+    ctx.request_repaint();
+}
+
+fn reveal_window(ctx: &egui::Context, popover: &Popover) {
     ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-    if let Some(position) = position {
+    if let Some(position) = popover.window_position {
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
     }
     ctx.send_viewport_cmd(ViewportCommand::Focus);
     ctx.request_repaint();
+}
+
+// winit's X11 button events carry no coordinates, so egui can reuse a stale
+// motion position after a synthetic or fast pointer warp. The X server is the
+// authoritative source for those clicks.
+fn corrected_click_id() -> egui::Id {
+    egui::Id::new("tinaflow-corrected-click")
+}
+
+fn set_corrected_click(ctx: &egui::Context, position: Option<Pos2>) {
+    ctx.data_mut(|data| {
+        if let Some(position) = position {
+            data.insert_temp(corrected_click_id(), position);
+        } else {
+            data.remove::<Pos2>(corrected_click_id());
+        }
+    });
+}
+
+fn response_or_corrected_click(response: &egui::Response) -> bool {
+    if let Some(position) = response
+        .ctx
+        .data(|data| data.get_temp::<Pos2>(corrected_click_id()))
+    {
+        return response.rect.contains(position);
+    }
+    response.clicked()
+}
+
+fn x11_window(frame: &eframe::Frame) -> Option<u32> {
+    let handle = frame.window_handle().ok()?;
+    let RawWindowHandle::Xlib(xlib) = handle.as_raw() else {
+        return None;
+    };
+    u32::try_from(xlib.window).ok()
+}
+
+fn x11_pointer_position(
+    connection: &x11rb::rust_connection::RustConnection,
+    window: u32,
+    scale: f32,
+) -> Option<Pos2> {
+    let reply = connection.query_pointer(window).ok()?.reply().ok()?;
+    Some(pos2(
+        f32::from(reply.win_x) / scale,
+        f32::from(reply.win_y) / scale,
+    ))
 }
 
 fn hide_window(ctx: &egui::Context) {
@@ -447,9 +548,15 @@ struct Dismissal {
 }
 
 impl Dismissal {
-    fn should_close(&mut self, focused: bool, escape: bool, cancelled: bool) -> bool {
+    fn should_close(
+        &mut self,
+        focused: bool,
+        escape: bool,
+        cancelled: bool,
+        close_on_focus_loss: bool,
+    ) -> bool {
         self.had_focus |= focused;
-        escape || cancelled || (self.had_focus && !focused)
+        escape || cancelled || (close_on_focus_loss && self.had_focus && !focused)
     }
 }
 
@@ -488,33 +595,33 @@ struct UninstallItem {
 const UNINSTALL_ITEMS: [UninstallItem; 6] = [
     UninstallItem {
         component: UninstallComponent::Package,
-        title: "Tinaflow installation",
-        detail: "Remove the installed app and command.",
+        title: "App & CLI",
+        detail: "Binary & package",
     },
     UninstallItem {
         component: UninstallComponent::Autostart,
-        title: "Start at login",
-        detail: "Remove the automatic startup entry.",
+        title: "Autostart",
+        detail: "Login entry",
     },
     UninstallItem {
         component: UninstallComponent::Config,
-        title: "Configuration and hotkey",
-        detail: "Remove saved preferences and shortcut.",
+        title: "Config & hotkey",
+        detail: "Settings & shortcut",
     },
     UninstallItem {
         component: UninstallComponent::History,
-        title: "Transcriptions and logs",
-        detail: "Delete dictated text and diagnostic logs.",
+        title: "History & logs",
+        detail: "Transcripts & logs",
     },
     UninstallItem {
         component: UninstallComponent::Models,
-        title: "Speech models and data",
-        detail: "Remove downloaded models and app data.",
+        title: "Speech models",
+        detail: "Downloaded models",
     },
     UninstallItem {
         component: UninstallComponent::Cache,
-        title: "Temporary files and cache",
-        detail: "Clear cached files and temporary recordings.",
+        title: "Cache",
+        detail: "Temp files",
     },
 ];
 
@@ -606,6 +713,13 @@ struct Popover {
     dismissal: Dismissal,
     anchor: Option<Anchor>,
     anchor_until: Option<Instant>,
+    window_size: Vec2,
+    window_position: Option<Pos2>,
+    prepare_started: Instant,
+    revealed: bool,
+    revealed_at: Option<Instant>,
+    focus_until: Option<Instant>,
+    physical_press_position: Option<Pos2>,
     issue: Option<String>,
     removal: Option<thread::JoinHandle<Result<bool, UiError>>>,
     outcome: Result<bool, UiError>,
@@ -637,6 +751,13 @@ impl Popover {
                 .as_ref()
                 .map(|_| Instant::now() + Duration::from_secs(2)),
             anchor,
+            window_size: page.size(),
+            window_position: None,
+            prepare_started: Instant::now(),
+            revealed: false,
+            revealed_at: None,
+            focus_until: None,
+            physical_press_position: None,
             issue,
             removal: None,
             outcome,
@@ -656,68 +777,126 @@ impl Popover {
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context) -> bool {
-        let (focused, escape) = ctx.input(|i| {
+    fn update(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
+        let (focused, escape, pointer_buttons) = ctx.input(|i| {
             (
                 i.viewport().focused.unwrap_or(false),
                 i.key_pressed(egui::Key::Escape),
+                i.events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            ..
+                        } => Some((*pos, *pressed)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
             )
         });
+        let corrected_click =
+            self.track_corrected_click(frame, ctx.pixels_per_point(), &pointer_buttons);
+        set_corrected_click(ctx, corrected_click);
+        if self.revealed {
+            if focused {
+                self.focus_until = None;
+            } else if self.focus_until.is_some_and(|until| Instant::now() < until) {
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            } else {
+                self.focus_until = None;
+            }
+        }
         self.reapply_anchor(ctx);
         if self.finish_removal(ctx) {
             return true;
         }
+        let close_on_focus_loss = self.revealed
+            && self
+                .revealed_at
+                .is_some_and(|shown| shown.elapsed() >= Duration::from_millis(500));
         if self.removal.is_none()
             && self.dismissal.should_close(
                 focused,
                 escape,
                 self.frontend.cancelled.load(Ordering::Relaxed),
+                close_on_focus_loss,
             )
         {
             return true;
         }
 
         let mut action = None;
+        let accent = match self.page {
+            Page::Uninstall => DANGER_TEXT,
+            _ => ACCENT_TEXT,
+        };
+        let history_count = match &self.view {
+            View::History(history) => Some(history.entries.len()),
+            _ => None,
+        };
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(PANEL)
-                    .stroke(Stroke::new(1.0_f32, LINE))
-                    .corner_radius(16)
-                    .inner_margin(Margin::same(18)),
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(12)
+                    .inner_margin(Margin::symmetric(14, 12)),
             )
             .show(ctx, |ui| {
-                action = header(ui, self.page.title(), self.removal.is_none());
-                ui.add_space(5.0);
-                ui.separator();
-                ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                action = header(
+                    ui,
+                    self.page.title(),
+                    accent,
+                    self.removal.is_none(),
+                    history_count,
+                );
+                ui.add_space(10.0);
+                divider(ui);
+                ui.add_space(10.0);
                 if let Some(issue) = self.issue.as_deref() {
-                    ui.label(RichText::new(issue).color(ERROR));
+                    ui.label(RichText::new(issue).size(11.5).color(DANGER_TEXT));
                     ui.add_space(6.0);
                 }
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let body = match &mut self.view {
-                            View::Hotkey(editor) => hotkey(ui, editor),
-                            View::HotkeyHint(hint) => hotkey_hint(ui, hint),
-                            View::History(history) => history_list(ui, history),
-                            View::Uninstall(_) if self.removal.is_some() => {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label("Removing the selected components…");
-                                });
-                                None
-                            }
-                            View::Uninstall(uninstall) => {
-                                uninstall_view(ui, uninstall, &mut self.issue)
-                            }
-                            View::LoadError => None,
-                        };
-                        action = action.or(body);
-                    });
+                let body = match &mut self.view {
+                    View::Hotkey(editor) => hotkey(ui, editor),
+                    View::HotkeyHint(hint) => hotkey_hint(ui, hint),
+                    View::History(history) => history_list(ui, history),
+                    View::Uninstall(_) if self.removal.is_some() => uninstall_removing(ui),
+                    View::Uninstall(uninstall) => uninstall_view(ui, uninstall, &mut self.issue),
+                    View::LoadError => None,
+                };
+                action = action.or(body);
             });
         action.is_some_and(|action| self.act(action))
+    }
+
+    fn track_corrected_click(
+        &mut self,
+        frame: &eframe::Frame,
+        scale: f32,
+        buttons: &[(Pos2, bool)],
+    ) -> Option<Pos2> {
+        let window = x11_window(frame)?;
+        let (connection, _) = x11rb::connect(None).ok()?;
+        let mut click = None;
+        for (_, pressed) in buttons {
+            let position = x11_pointer_position(&connection, window, scale);
+            if *pressed {
+                self.physical_press_position = position;
+            } else if let Some(release) = position {
+                let close_enough = self
+                    .physical_press_position
+                    .take()
+                    .is_none_or(|press| press.distance(release) <= 8.0);
+                if close_enough {
+                    click = Some(release);
+                }
+            }
+        }
+        click
     }
 
     fn reapply_anchor(&mut self, ctx: &egui::Context) {
@@ -811,7 +990,7 @@ struct LegacyPopoverApp {
 }
 
 impl eframe::App for LegacyPopoverApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         let should_close = {
             let mut shared = self.popover.borrow_mut();
@@ -821,7 +1000,7 @@ impl eframe::App for LegacyPopoverApp {
             if popover.removal.is_some() && close_requested {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
-            popover.update(ctx)
+            popover.update(ctx, frame)
         };
         if should_close {
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -866,135 +1045,445 @@ fn copy(platform: &PlatformEnv, text: &str) -> Result<(), PlatformError> {
 
 fn configure_style(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
-    visuals.override_text_color = Some(TEXT);
-    visuals.widgets.noninteractive.bg_stroke.color = LINE;
-    visuals.widgets.inactive.bg_fill = CARD;
-    visuals.widgets.inactive.weak_bg_fill = CARD;
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(62, 77, 103);
-    visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
-    visuals.widgets.active.bg_fill = Color32::from_rgb(70, 89, 120);
-    visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
-    visuals.selection.bg_fill = Color32::from_rgb(54, 78, 119);
+    visuals.override_text_color = Some(TEXT_PRIMARY);
+    visuals.weak_text_color = Some(TEXT_SECONDARY);
+    visuals.panel_fill = BG_PANEL;
+    visuals.window_fill = BG_PANEL;
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.extreme_bg_color = BG_INPUT;
+    visuals.text_edit_bg_color = Some(BG_INPUT);
+    visuals.faint_bg_color = BG_SURFACE;
+    visuals.widgets.noninteractive.bg_fill = BG_PANEL;
+    visuals.widgets.noninteractive.weak_bg_fill = BG_PANEL;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_fill = BG_INPUT;
+    visuals.widgets.inactive.weak_bg_fill = BG_SURFACE;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.inactive.corner_radius = 6.into();
+    visuals.widgets.hovered.bg_fill = BG_SURFACE_HOVER;
+    visuals.widgets.hovered.weak_bg_fill = BG_SURFACE_HOVER;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.active.bg_fill = BG_INPUT;
+    visuals.widgets.active.weak_bg_fill = BG_SURFACE_HOVER;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_BORDER);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.selection.bg_fill = ACCENT_SUBTLE;
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_TEXT);
     ctx.set_visuals(visuals);
     ctx.style_mut(|style| {
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, FontId::proportional(13.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, FontId::proportional(11.5));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, FontId::proportional(12.5));
         style.spacing.item_spacing = vec2(8.0, 8.0);
+        style.spacing.button_padding = vec2(12.0, 6.0);
         style.spacing.interact_size.y = 30.0;
-        style.spacing.button_padding = vec2(12.0, 5.0);
         style.url_in_tooltip = false;
     });
 }
 
-fn header(ui: &mut egui::Ui, title: &str, closable: bool) -> Option<Action> {
+fn divider(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0_f32, DIVIDER),
+    );
+}
+
+fn text_width(ui: &egui::Ui, text: &str, font: FontId) -> f32 {
+    ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font, TEXT_PRIMARY)
+            .size()
+            .x
+    })
+}
+
+fn paint_frame_rect(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    radius: u8,
+    fill: Color32,
+    stroke: Option<Color32>,
+) {
+    ui.painter().rect_filled(rect, radius, fill);
+    if let Some(stroke) = stroke {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, stroke),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+fn close_button(ui: &mut egui::Ui, closable: bool) -> bool {
+    let sense = if closable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), sense);
+    let response = response.on_hover_text("Close (Esc)");
+    if closable && response.hovered() {
+        ui.painter().rect_filled(rect, 6, BG_SURFACE_HOVER);
+    }
+    let color = if closable && response.hovered() {
+        TEXT_PRIMARY
+    } else if closable {
+        TEXT_SECONDARY
+    } else {
+        TEXT_MUTED
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "×",
+        FontId::proportional(15.0),
+        color,
+    );
+    closable && response_or_corrected_click(&response)
+}
+
+fn count_pill(ui: &mut egui::Ui, label: &str) {
+    let width = (text_width(ui, label, FontId::proportional(11.0)) + 14.0).max(28.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 20.0), egui::Sense::hover());
+    paint_frame_rect(ui, rect, 6, BG_SURFACE, Some(BORDER_SUBTLE));
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(11.0),
+        TEXT_SECONDARY,
+    );
+}
+
+fn header(
+    ui: &mut egui::Ui,
+    title: &str,
+    accent: Color32,
+    closable: bool,
+    count: Option<usize>,
+) -> Option<Action> {
     let mut close = false;
     ui.horizontal(|ui| {
-        let (dot, _) = ui.allocate_exact_size(vec2(8.0, 12.0), egui::Sense::hover());
-        ui.painter().circle_filled(dot.center(), 4.0, ACCENT);
-        ui.label(RichText::new("TINAFLOW").color(ACCENT).size(12.0).strong());
-        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-            close = ui
-                .add_enabled(closable, Button::new("×"))
-                .on_hover_text("Close (Esc)")
-                .clicked();
+        ui.set_height(28.0);
+        let (dot_rect, _) = ui.allocate_exact_size(vec2(6.0, 28.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot_rect.center(), 3.0, accent);
+        ui.add_space(2.0);
+        ui.label(RichText::new(title).size(15.0).strong().color(TEXT_PRIMARY));
+        if let Some(count) = count {
+            ui.add_space(2.0);
+            count_pill(ui, &count.to_string());
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            close = close_button(ui, closable);
         });
     });
-    ui.label(RichText::new(title).size(24.0).strong());
     close.then_some(Action::Close)
 }
 
-fn hotkey(ui: &mut egui::Ui, editor: &mut HotkeyEditor) -> Option<Action> {
-    ui.label(RichText::new("Change the shortcut that starts dictation.").color(MUTED));
-    ui.horizontal(|ui| {
-        ui.label("Current shortcut");
-        card().show(ui, |ui| {
-            ui.label(
-                RichText::new(&editor.current.hotkey)
-                    .monospace()
-                    .color(ACCENT),
-            );
-        });
-    });
-    ui.add_space(4.0);
-    let label = ui.label(RichText::new("New shortcut").strong());
-    ui.add(
-        egui::TextEdit::singleline(&mut editor.input)
-            .font(egui::TextStyle::Monospace)
-            .hint_text("e.g. Super+Shift+D")
-            .margin(Margin::symmetric(8, 6))
-            .background_color(CARD)
-            .desired_width(f32::INFINITY),
-    )
-    .labelled_by(label.id);
-    ui.label(
-        RichText::new("Separate the keys with + (for example, Super+Shift+D).")
-            .size(12.0)
-            .color(MUTED),
-    );
-    ui.add_space(4.0);
-    buttons(ui, "Save", "Cancel", Action::SaveHotkey, false, true)
+#[derive(Clone, Copy)]
+struct ButtonStyle {
+    fill: Color32,
+    hover: Color32,
+    stroke: Color32,
+    text: Color32,
+    horizontal_padding: f32,
 }
 
-fn hotkey_hint(ui: &mut egui::Ui, hint: &str) -> Option<Action> {
-    ui.label(RichText::new("Shortcut saved").color(ACCENT).strong());
-    card().show(ui, |ui| {
-        ui.add(egui::Label::new(hint).wrap().selectable(true));
-    });
-    ui.add_space(4.0);
-    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.button("Done").clicked().then_some(Action::Close)
+fn paint_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    height: f32,
+    style: ButtonStyle,
+    enabled: bool,
+) -> bool {
+    let font = FontId::proportional(if height <= 24.0 { 11.5 } else { 12.5 });
+    let width = text_width(ui, label, font.clone()) + style.horizontal_padding * 2.0;
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width.max(48.0), height), sense);
+    let mut fill = if response.hovered() && enabled {
+        style.hover
+    } else {
+        style.fill
+    };
+    let mut stroke = style.stroke;
+    let mut text = style.text;
+    if !enabled {
+        fill = fill.gamma_multiply(0.45);
+        stroke = stroke.gamma_multiply(0.55);
+        text = text.gamma_multiply(0.55);
+    }
+    paint_frame_rect(ui, rect, 6, fill, Some(stroke));
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, label, font, text);
+    enabled && response_or_corrected_click(&response)
+}
+
+fn secondary_button_style() -> ButtonStyle {
+    ButtonStyle {
+        fill: BG_SURFACE,
+        hover: BG_SURFACE_HOVER,
+        stroke: BORDER_SUBTLE,
+        text: TEXT_PRIMARY,
+        horizontal_padding: 14.0,
+    }
+}
+
+fn primary_button_style() -> ButtonStyle {
+    ButtonStyle {
+        fill: ACCENT_FILL,
+        hover: ACCENT_FILL_HOVER,
+        stroke: ACCENT_FILL,
+        text: Color32::WHITE,
+        horizontal_padding: 14.0,
+    }
+}
+
+fn danger_button_style() -> ButtonStyle {
+    ButtonStyle {
+        fill: DANGER_FILL,
+        hover: DANGER_FILL_HOVER,
+        stroke: DANGER_BORDER,
+        text: Color32::WHITE,
+        horizontal_padding: 14.0,
+    }
+}
+
+fn footer_buttons(
+    ui: &mut egui::Ui,
+    primary: &str,
+    secondary: &str,
+    action: Action,
+    danger: bool,
+    enabled: bool,
+) -> Option<Action> {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let style = if danger {
+            danger_button_style()
+        } else {
+            primary_button_style()
+        };
+        let clicked = paint_button(ui, primary, 30.0, style, enabled);
+        ui.add_space(8.0);
+        let close = paint_button(ui, secondary, 30.0, secondary_button_style(), true);
+        clicked.then_some(action).or(close.then_some(Action::Close))
     })
     .inner
 }
 
+fn hotkey_badge(ui: &mut egui::Ui, hotkey: &str) {
+    let font = FontId::monospace(12.5);
+    let width = text_width(ui, hotkey, font.clone()) + 16.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(width.max(48.0), 23.0), egui::Sense::hover());
+    paint_frame_rect(ui, rect, 6, ACCENT_SUBTLE, Some(ACCENT_BORDER));
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        hotkey,
+        font,
+        ACCENT_TEXT,
+    );
+}
+
+fn hotkey(ui: &mut egui::Ui, editor: &mut HotkeyEditor) -> Option<Action> {
+    ui.horizontal(|ui| {
+        ui.set_height(24.0);
+        ui.label(RichText::new("Current").size(12.0).color(TEXT_SECONDARY));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            hotkey_badge(ui, &editor.current.hotkey);
+        });
+    });
+    ui.add_space(10.0);
+    let label = ui.label(
+        RichText::new("New shortcut")
+            .size(12.5)
+            .strong()
+            .color(TEXT_PRIMARY),
+    );
+    ui.add_space(6.0);
+    ui.add(
+        egui::TextEdit::singleline(&mut editor.input)
+            .font(egui::TextStyle::Monospace)
+            .hint_text("Super+Shift+D")
+            .margin(Margin::symmetric(10, 8))
+            .background_color(BG_INPUT)
+            .text_color(TEXT_PRIMARY)
+            .desired_width(f32::INFINITY),
+    )
+    .labelled_by(label.id);
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Join keys with + (e.g. Super+Shift+D).")
+            .size(11.5)
+            .color(TEXT_MUTED),
+    );
+    ui.add_space(12.0);
+    divider(ui);
+    ui.add_space(12.0);
+    footer_buttons(ui, "Save", "Cancel", Action::SaveHotkey, false, true)
+}
+
+fn hotkey_hint(ui: &mut egui::Ui, hint: &str) -> Option<Action> {
+    ui.label(
+        RichText::new("Shortcut saved")
+            .size(13.0)
+            .strong()
+            .color(ACCENT_TEXT),
+    );
+    ui.add_space(6.0);
+    surface_card().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.add(
+            egui::Label::new(RichText::new(hint).size(12.0).color(TEXT_PRIMARY))
+                .wrap()
+                .selectable(true),
+        );
+    });
+    ui.add_space(12.0);
+    divider(ui);
+    ui.add_space(12.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        paint_button(ui, "Done", 30.0, primary_button_style(), true).then_some(Action::Close)
+    })
+    .inner
+}
+
+fn copy_button(ui: &mut egui::Ui, copied: bool) -> bool {
+    let style = if copied {
+        ButtonStyle {
+            fill: SUCCESS_SUBTLE,
+            hover: SUCCESS_SUBTLE,
+            stroke: SUCCESS_TEXT,
+            text: SUCCESS_TEXT,
+            horizontal_padding: 10.0,
+        }
+    } else {
+        ButtonStyle {
+            fill: BG_PANEL,
+            hover: BG_SURFACE_HOVER,
+            stroke: BORDER_SUBTLE,
+            text: ACCENT_TEXT,
+            horizontal_padding: 10.0,
+        }
+    };
+    paint_button(
+        ui,
+        if copied { "Copied" } else { "Copy" },
+        24.0,
+        style,
+        true,
+    )
+}
+
 fn history_list(ui: &mut egui::Ui, history: &History) -> Option<Action> {
     if history.entries.is_empty() {
-        card().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("No transcriptions yet.").strong());
-            ui.label(
-                RichText::new("Your dictation will appear here after you record it.").color(MUTED),
-            );
+        ui.add_space(104.0);
+        ui.with_layout(Layout::top_down(Align::Center), |ui| {
+            surface_card().show(ui, |ui| {
+                ui.set_min_width(238.0);
+                ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("No transcriptions yet")
+                            .size(13.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Press your hotkey to start dictating.")
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                });
+            });
         });
         return None;
     }
-    ui.label(RichText::new("Recent dictation, newest first.").color(MUTED));
+
     let mut action = None;
-    for (index, entry) in history.entries.iter().enumerate() {
-        card().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let delivery = match entry.delivery {
-                    DeliveryStatus::InsertedAtCursor => "Inserted",
-                    DeliveryStatus::SavedForCopy => "Saved",
-                };
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(history_time(entry.timestamp_unix)).strong());
-                    ui.label(
-                        RichText::new(format!("{}  ·  {delivery}", entry.language))
-                            .color(MUTED)
-                            .size(12.0),
+    ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for (index, entry) in history.entries.iter().enumerate() {
+                surface_card().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.set_height(24.0);
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(
+                            RichText::new(history_time(entry.timestamp_unix))
+                                .size(11.5)
+                                .color(TEXT_SECONDARY),
+                        );
+                        let delivery = match entry.delivery {
+                            DeliveryStatus::InsertedAtCursor => "Inserted",
+                            DeliveryStatus::SavedForCopy => "Saved",
+                        };
+                        ui.label(
+                            RichText::new(format!(" · {} · {delivery}", entry.language))
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if copy_button(ui, history.copied == Some(index)) {
+                                action = Some(Action::Copy(index));
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(truncate_preview(&entry.text, 92))
+                                .size(13.0)
+                                .color(TEXT_PRIMARY),
+                        )
+                        .wrap()
+                        .selectable(true),
                     );
                 });
-                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if history.copied == Some(index) {
-                        "Copied"
-                    } else {
-                        "Copy"
-                    };
-                    if ui
-                        .add(
-                            Button::new(RichText::new(label).color(ACCENT))
-                                .stroke(Stroke::new(1.0_f32, LINE)),
-                        )
-                        .on_hover_text("Copy transcription")
-                        .clicked()
-                    {
-                        action = Some(Action::Copy(index));
-                    }
-                });
-            });
-            ui.add(egui::Label::new(&entry.text).wrap().selectable(true));
+            }
         });
-    }
     action
+}
+
+fn surface_card() -> Frame {
+    Frame::new()
+        .fill(BG_SURFACE)
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(10, 8))
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let flattened = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flattened.chars().count() <= max_chars {
+        return flattened;
+    }
+    let mut preview: String = flattened
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
+    preview.push('…');
+    preview
 }
 
 fn history_time(seconds: u64) -> String {
@@ -1004,11 +1493,35 @@ fn history_time(seconds: u64) -> String {
         .map_or_else(
             || "Unknown date".into(),
             |time| {
-                time.with_timezone(&Local)
-                    .format("%b %-d, %Y · %H:%M")
-                    .to_string()
+                let time = time.with_timezone(&Local);
+                let today = Local::now().date_naive();
+                let date = time.date_naive();
+                if date == today {
+                    time.format("Today · %H:%M").to_string()
+                } else if Some(date) == today.pred_opt() {
+                    time.format("Yesterday · %H:%M").to_string()
+                } else {
+                    time.format("%b %-d · %H:%M").to_string()
+                }
             },
         )
+}
+
+fn uninstall_selection_summary(options: &UninstallOptions) -> String {
+    match selected_uninstall_count(options) {
+        0 => "Nothing selected".into(),
+        6 => "All components".into(),
+        count => format!("{count} selected"),
+    }
+}
+
+fn selected_uninstall_labels(options: &UninstallOptions) -> String {
+    UNINSTALL_ITEMS
+        .iter()
+        .filter(|item| uninstall_option(options, item.component))
+        .map(|item| item.title)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn uninstall_view(
@@ -1017,19 +1530,45 @@ fn uninstall_view(
     issue: &mut Option<String>,
 ) -> Option<Action> {
     if state.confirming {
-        ui.label(
-            RichText::new("Permanently remove the selected components?")
-                .size(17.0)
-                .strong(),
-        );
-        ui.label(
-            RichText::new("This cannot be undone. Unchecked components will be kept.").color(MUTED),
-        );
-        ui.add_space(8.0);
+        let count = selected_uninstall_count(&state.options);
+        Frame::new()
+            .fill(DANGER_SUBTLE)
+            .stroke(Stroke::new(1.0_f32, DANGER_BORDER))
+            .corner_radius(8)
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("Remove {count} components permanently?"))
+                        .size(13.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new("This cannot be undone. Unchecked items will be kept.")
+                        .size(12.0)
+                        .color(TEXT_SECONDARY),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(selected_uninstall_labels(&state.options))
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+            });
+        ui.add_space(12.0);
+        divider(ui);
+        ui.add_space(12.0);
         return ui
-            .with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                let remove = ui.add(destructive("Uninstall")).clicked();
-                if ui.button("Back").clicked() {
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let remove =
+                    paint_button(ui, "Remove Permanently", 30.0, danger_button_style(), true);
+                ui.add_space(8.0);
+                if paint_button(ui, "Back", 30.0, secondary_button_style(), true) {
                     state.confirming = false;
                     *issue = None;
                 }
@@ -1037,103 +1576,143 @@ fn uninstall_view(
             })
             .inner;
     }
-    ui.label(RichText::new("Choose what to remove from this computer.").color(MUTED));
-    ui.add_space(8.0);
+
     ui.horizontal(|ui| {
+        ui.set_height(22.0);
         ui.label(
-            RichText::new("REMOVE COMPONENTS")
-                .size(11.0)
-                .color(ACCENT)
-                .strong(),
+            RichText::new("Select components to remove")
+                .size(12.0)
+                .color(TEXT_SECONDARY),
         );
-        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} of {} selected",
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            count_pill(
+                ui,
+                &format!(
+                    "{} of {}",
                     selected_uninstall_count(&state.options),
                     UNINSTALL_ITEMS.len()
-                ))
-                .size(12.0)
-                .color(MUTED),
+                ),
             );
         });
     });
-    ui.add_space(4.0);
-    let options = &mut state.options;
-    for item in UNINSTALL_ITEMS {
-        uninstall_row(ui, item, uninstall_option_mut(options, item.component));
-        ui.add_space(6.0);
-    }
-    ui.add_space(4.0);
-    ui.separator();
-    ui.add_space(4.0);
-    match buttons(
-        ui,
-        "Uninstall…",
-        "Cancel",
-        Action::Remove,
-        true,
-        has_uninstall_selection(state.options),
-    ) {
-        Some(Action::Remove) => {
-            state.confirm_selection();
-            *issue = None;
-            None
-        }
-        action => action,
+    ui.add_space(10.0);
+
+    Frame::new()
+        .fill(BG_SURFACE)
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .corner_radius(10)
+        .inner_margin(Margin::same(0))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let options = &mut state.options;
+            for item in UNINSTALL_ITEMS {
+                uninstall_row(ui, item, uninstall_option_mut(options, item.component));
+            }
+        });
+
+    ui.add_space(12.0);
+    divider(ui);
+    ui.add_space(12.0);
+    let mut confirm = false;
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.set_height(30.0);
+        ui.label(
+            RichText::new(uninstall_selection_summary(&state.options))
+                .size(11.5)
+                .color(TEXT_MUTED),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            confirm = paint_button(
+                ui,
+                "Uninstall",
+                30.0,
+                danger_button_style(),
+                has_uninstall_selection(state.options),
+            );
+            ui.add_space(8.0);
+            close = paint_button(ui, "Cancel", 30.0, secondary_button_style(), true);
+        });
+    });
+    if confirm {
+        state.confirm_selection();
+        *issue = None;
+        None
+    } else {
+        close.then_some(Action::Close)
     }
 }
 
 fn uninstall_row(ui: &mut egui::Ui, item: UninstallItem, selected: &mut bool) {
-    Frame::new()
-        .fill(CARD)
-        .corner_radius(10)
-        .inner_margin(Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.spacing_mut().interact_size.y = 24.0;
-            ui.checkbox(selected, RichText::new(item.title).strong());
-            ui.horizontal(|ui| {
-                ui.add_space(23.0);
-                ui.label(RichText::new(item.detail).size(12.0).color(MUTED));
-            });
-        });
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 38.0), egui::Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0, BG_SURFACE_HOVER);
+    }
+
+    let checkbox = egui::Rect::from_center_size(
+        Pos2::new(rect.left() + 19.5, rect.center().y),
+        vec2(15.0, 15.0),
+    );
+    if *selected {
+        paint_frame_rect(ui, checkbox, 4, ACCENT_FILL, Some(ACCENT_FILL));
+        let stroke = Stroke::new(1.7_f32, Color32::WHITE);
+        ui.painter().line_segment(
+            [
+                Pos2::new(checkbox.left() + 3.3, checkbox.center().y + 0.2),
+                Pos2::new(checkbox.left() + 6.4, checkbox.bottom() - 3.7),
+            ],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(checkbox.left() + 6.4, checkbox.bottom() - 3.7),
+                Pos2::new(checkbox.right() - 2.8, checkbox.top() + 3.1),
+            ],
+            stroke,
+        );
+    } else {
+        paint_frame_rect(ui, checkbox, 4, BG_INPUT, Some(BORDER_SUBTLE));
+    }
+
+    ui.painter().text(
+        Pos2::new(rect.left() + 42.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        item.title,
+        FontId::proportional(13.0),
+        TEXT_PRIMARY,
+    );
+    ui.painter().text(
+        Pos2::new(rect.right() - 12.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        item.detail,
+        FontId::proportional(11.5),
+        TEXT_MUTED,
+    );
+    if item.component != UninstallComponent::Cache {
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0_f32, DIVIDER),
+        );
+    }
+    if response_or_corrected_click(&response) {
+        *selected = !*selected;
+    }
 }
 
-fn card() -> Frame {
-    Frame::new()
-        .fill(CARD)
-        .corner_radius(8)
-        .inner_margin(Margin::symmetric(10, 6))
-}
-
-fn destructive(label: &str) -> Button<'_> {
-    Button::new(RichText::new(label).color(Color32::WHITE).strong())
-        .fill(Color32::from_rgb(156, 48, 59))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(202, 90, 103)))
-}
-
-fn buttons(
-    ui: &mut egui::Ui,
-    primary: &str,
-    secondary: &str,
-    action: Action,
-    danger: bool,
-    enabled: bool,
-) -> Option<Action> {
-    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-        let button = if danger {
-            destructive(primary)
-        } else {
-            Button::new(RichText::new(primary).color(ACCENT).strong())
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(91, 123, 169)))
-        };
-        let clicked = ui.add_enabled(enabled, button).clicked();
-        let close = ui.button(secondary).clicked();
-        clicked.then_some(action).or(close.then_some(Action::Close))
-    })
-    .inner
+fn uninstall_removing(ui: &mut egui::Ui) -> Option<Action> {
+    ui.add_space(104.0);
+    ui.with_layout(Layout::top_down(Align::Center), |ui| {
+        ui.spinner();
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new("Removing selected components…")
+                .size(13.0)
+                .color(TEXT_SECONDARY),
+        );
+    });
+    None
 }
 
 #[cfg(test)]
@@ -1171,15 +1750,15 @@ mod tests {
     #[test]
     fn waits_for_initial_focus_then_dismisses_on_focus_loss() {
         let mut dismissal = Dismissal::default();
-        assert!(!dismissal.should_close(false, false, false));
-        assert!(!dismissal.should_close(true, false, false));
-        assert!(dismissal.should_close(false, false, false));
+        assert!(!dismissal.should_close(false, false, false, true));
+        assert!(!dismissal.should_close(true, false, false, true));
+        assert!(dismissal.should_close(false, false, false, true));
     }
 
     #[test]
     fn escape_and_daemon_cancellation_do_not_require_initial_focus() {
-        assert!(Dismissal::default().should_close(false, true, false));
-        assert!(Dismissal::default().should_close(false, false, true));
+        assert!(Dismissal::default().should_close(false, true, false, false));
+        assert!(Dismissal::default().should_close(false, false, true, false));
         let home = tempfile::tempdir().unwrap();
         let ui = frontend(&home);
         ui.cancel_dialogs();
@@ -1365,5 +1944,22 @@ mod tests {
             Err(UiError::History(_))
         ));
         assert_eq!(history_time(u64::MAX), "Unknown date");
+    }
+
+    #[test]
+    fn page_sizes_match_the_compact_visual_identity() {
+        assert_eq!(Page::Hotkey.size(), vec2(380.0, 252.0));
+        assert_eq!(Page::History.size(), vec2(380.0, 412.0));
+        assert_eq!(Page::Uninstall.size(), vec2(380.0, 396.0));
+    }
+
+    #[test]
+    fn history_preview_flattens_and_truncates_deterministically() {
+        assert_eq!(
+            truncate_preview("first line\nsecond\tline", 92),
+            "first line second line"
+        );
+        let long = "x".repeat(93);
+        assert_eq!(truncate_preview(&long, 92), format!("{}…", "x".repeat(91)));
     }
 }
