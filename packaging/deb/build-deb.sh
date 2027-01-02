@@ -21,6 +21,8 @@ done
 install -Dm644 LICENSE "$stage/usr/share/doc/tinaflow/copyright"
 install -Dm644 NOTICE "$stage/usr/share/doc/tinaflow/NOTICE"
 
-install -Dm644 packaging/deb/control "$stage/DEBIAN/control"
+install -d -m755 "$stage/DEBIAN"
+sed '/^X-Release-Please-/d' packaging/deb/control > "$stage/DEBIAN/control"
+chmod 0644 "$stage/DEBIAN/control"
 printf 'Architecture: %s\n' "$arch" >> "$stage/DEBIAN/control"
 dpkg-deb --build --root-owner-group "$stage" "target/deb/tinaflow_${version}_${arch}.deb"
