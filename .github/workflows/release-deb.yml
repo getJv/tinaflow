@@ -104,6 +104,12 @@ jobs:
           arch=$(dpkg --print-architecture)
           deb="target/deb/tinaflow_${{ steps.release.outputs.version }}_${arch}.deb"
           test -f "$deb"
+          asset_name="${deb##*/}"
+          github_safe_asset_name="${asset_name//\~/.}"
+          if [[ "$asset_name" != "$github_safe_asset_name" ]]; then
+            mv "$deb" "target/deb/$github_safe_asset_name"
+            deb="target/deb/$github_safe_asset_name"
+          fi
           (cd target/deb && sha256sum "${deb##*/}" > SHA256SUMS)
           echo "deb=$deb" >> "$GITHUB_OUTPUT"
 
