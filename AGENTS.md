@@ -49,11 +49,23 @@ input.
 
 ## Linux desktop behavior
 
-Tray popovers use the pure-Rust eframe/egui UI. On X11, keep the warm
-persistent popover runtime: prewarm it with the daemon, then reposition,
-resize, show, hide, and repaint the same window. Hidden X11 popovers stay
-mouse-pass-through. Do not tear down and recreate the OpenGL context for
+Tray popovers use the pure-Rust eframe/egui UI. Use
+`docs/design/popover-visual-identity.md` as the design reference for window
+dimensions, color tokens, copy, and mockups. Keep the implementation and the
+specification synchronized when either changes.
+
+On X11, keep the warm persistent popover runtime: prewarm it with the daemon,
+then reposition, resize, show, hide, and repaint the same window. Hidden X11
+popovers stay mouse-pass-through. Prepare the title, size, and position while
+the window is hidden. Reveal it after the viewport reaches the target size,
+reapply the outer position briefly after mapping, and retry focus during the
+initial activation. Delay focus-loss dismissal long enough to avoid the
+initial focus race. Do not tear down and recreate the OpenGL context for
 ordinary open and close actions.
+
+Winit X11 mouse-button events do not carry coordinates. Hit-test button
+releases against the X server's current pointer position; do not reuse a
+stale egui motion position after fast or synthetic pointer warps.
 
 Wayland cannot reliably unmap and refocus a hidden top-level window. Keep the
 close-and-recreate lifecycle there and do not force XWayland. The compositor

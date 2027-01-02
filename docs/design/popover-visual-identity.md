@@ -2,7 +2,7 @@
 
 Visual specification for the three floating tray popovers in `crates/tinaflow-ui-cosmic` (`Configure Hotkey`, `STT History`, `Uninstall`). Every token and layout is designed for pure-Rust `egui` / `eframe` (0.32+) on dark Linux desktops (Pop!_OS, COSMIC, GNOME, Sway) without custom shaders or external image assets.
 
-## 1. Window Dimensions
+## 1. Window dimensions
 
 All views share a fixed `380 px` width and fixed height so `Page::size()` can be applied before the window becomes visible, preventing resize jumps and half-rendered frames.
 
@@ -12,7 +12,7 @@ All views share a fixed `380 px` width and fixed height so `Page::size()` can be
 | `STT History` | `380 px` | `412 px` | Header + `ScrollArea` showing ~4–5 compact rows; same size for empty state. |
 | `Uninstall` | `380 px` | `396 px` | Fits all 6 components in one grouped list with zero vertical scrolling. |
 
-## 2. Color Tokens
+## 2. Color tokens
 
 Cool neutral-obsidian surfaces keep borders crisp against dark top bars. Accent blue harmonizes with `assets/icons/tinaflow-transcribing.svg` (`#185ABC`) and destructive crimson harmonizes with `assets/icons/tinaflow-recording.svg` (`#B3261E`).
 
@@ -40,7 +40,7 @@ Cool neutral-obsidian surfaces keep borders crisp against dark top bars. Accent 
 | `DANGER_TEXT` | `#F27474` | `(242, 116, 116)` | Uninstall header dot, inline validation/error messages |
 | `DANGER_SUBTLE` | `#2C181D` | `(44, 24, 29)` | Confirmation warning card fill |
 
-## 3. Typography, Radii, and Spacing
+## 3. Typography, radii, and spacing
 
 Uses `egui`'s bundled default proportional and monospace fonts.
 
@@ -65,7 +65,7 @@ Uses `egui`'s bundled default proportional and monospace fonts.
 | `ROW_HEIGHT` | `38 px` | Each of the 6 checklist rows in `Uninstall` |
 | `SECTION_GAP` | `10–12 px` | Vertical spacing around hairline dividers |
 
-## 4. Shared Chrome
+## 4. Shared chrome
 
 - **Header (single row, 28 px)**:
   - Left: `6 px` filled circle (`ACCENT_TEXT` on Hotkey/History, `DANGER_TEXT` on Uninstall) + `8 px` gap + view title (`15.0`, strong). Optional subtle count pill on `STT History` (e.g., `12`).
@@ -75,7 +75,7 @@ Uses `egui`'s bundled default proportional and monospace fonts.
   - Preceded by `12 px` space, a `1 px` `DIVIDER` line, and `12 px` space.
   - Right-aligned action pair (`8 px` gap): secondary `Cancel` (`BG_SURFACE` fill, `BORDER_SUBTLE` stroke, `TEXT_PRIMARY`) on the left, primary/destructive CTA on the right.
 
-## 5. View Specifications & Copy
+## 5. View specifications and copy
 
 ### 5.1 Configure Hotkey (`380 × 252 px`)
 
@@ -132,7 +132,7 @@ Mockup: `docs/design/mockups/uninstall.png`
 - **Removing state** (`self.removal.is_some()`, same `380 × 396 px` frame):
   - Centered spinner + `Removing selected components…` (`13.0`, `TEXT_SECONDARY`); close button disabled.
 
-## 6. Pure-Rust `egui` Implementation Notes
+## 6. Pure-Rust `egui` implementation notes
 
 1. **Zero custom shaders or assets**: Render the header status dot with `ui.painter().circle_filled(pos, 3.0, color)`, dividers with `ui.painter().hline(...)` in `DIVIDER`, and rounded surfaces with `egui::Frame::new().fill(...).stroke(...).corner_radius(...)`.
 2. **Fixed window sizes & zero flicker**: Return `vec2(380.0, 252.0)` / `vec2(380.0, 412.0)` / `vec2(380.0, 396.0)` from `Page::size()`. Avoid `ScrollArea` wrapping fixed-height views (`Hotkey`, `Uninstall`) so `egui` never computes an oversized intermediate layout pass.
