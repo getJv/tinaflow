@@ -1,0 +1,26 @@
+[package]
+name = "tinaflow-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "tinaflow"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"
+tinaflow-audio = { path = "../tinaflow-audio" }
+tinaflow-core = { path = "../tinaflow-core" }
+tinaflow-platform = { path = "../tinaflow-platform" }
+tinaflow-stt = { path = "../tinaflow-stt" }
+tinaflow-tray = { path = "../tinaflow-tray" }
+tinaflow-ui-cosmic = { path = "../tinaflow-ui-cosmic" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+toml.workspace = true
+tracing.workspace = true
+uuid = { version = "1", features = ["v4"] }
+zbus = { workspace = true, features = ["tokio"] }
