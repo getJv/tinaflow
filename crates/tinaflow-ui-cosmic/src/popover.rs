@@ -354,7 +354,9 @@ fn show_legacy(request: Request) -> NativeResult {
         Box::new(move |creation| {
             creation_opened.store(true, Ordering::Relaxed);
             configure_style(&creation.egui_ctx);
-            *creation_popover.borrow_mut() = Some(Popover::new(request));
+            let mut popover = Popover::new(request);
+            popover.mark_revealed();
+            *creation_popover.borrow_mut() = Some(popover);
             Ok(Box::new(LegacyPopoverApp {
                 popover: Rc::clone(&creation_popover),
             }))
@@ -443,9 +445,7 @@ impl eframe::App for RuntimeApp {
                 .is_some_and(|size| (size - popover.window_size).length() < 2.0);
             if size_ready || popover.prepare_started.elapsed() > Duration::from_secs(1) {
                 reveal_window(ctx, popover);
-                popover.revealed = true;
-                popover.revealed_at = Some(Instant::now());
-                popover.focus_until = Some(Instant::now() + Duration::from_secs(2));
+                popover.mark_revealed();
             }
             ctx.request_repaint();
         }
@@ -775,6 +775,15 @@ impl Popover {
         } else {
             CloseBehavior::CloseNow
         }
+    }
+
+    fn mark_revealed(&mut self) {
+        if self.revealed {
+            return;
+        }
+        self.revealed = true;
+        self.revealed_at = Some(Instant::now());
+        self.focus_until = Some(Instant::now() + Duration::from_secs(2));
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
