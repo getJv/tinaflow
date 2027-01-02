@@ -1075,9 +1075,6 @@ fn fixed_height_view(
     // deterministic geometry. Very small work areas shrink the fixed window,
     // and there scrolling is the only way to reach their footer controls.
     if fixed_view_needs_scroll(page, viewport_height) {
-        // Reserve space for the scrollbar instead of letting it float above
-        // footer actions that corrected X11 hit-testing might otherwise hit.
-        ui.spacing_mut().scroll.floating = false;
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, content)
@@ -1135,6 +1132,8 @@ fn configure_style(ctx: &egui::Context) {
             .text_styles
             .insert(egui::TextStyle::Button, FontId::proportional(12.5));
         style.spacing.item_spacing = vec2(8.0, 8.0);
+        // Solid scrollbars reserve space instead of floating above action buttons.
+        style.spacing.scroll.floating = false;
         style.spacing.button_padding = vec2(12.0, 6.0);
         style.spacing.interact_size.y = 30.0;
         style.url_in_tooltip = false;
