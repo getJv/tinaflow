@@ -182,35 +182,37 @@ fn uninstall_defaults_and_cancel_leave_files_intact() {
     let ui = frontend(home.path(), DesktopEnvironment::Gnome);
     ui.paths.ensure_dirs().unwrap();
     let mut dialogs = 0;
-    ui.uninstall(
-        |args, _| {
-            dialogs += 1;
-            if dialogs == 1 {
-                assert!(args.contains(&"--checklist"));
-                let rows = args.split(|arg| *arg == "--").nth(1).unwrap();
-                let (rows, remainder) = rows.as_chunks::<3>();
-                assert!(remainder.is_empty());
-                assert_eq!(
-                    rows.iter().map(|row| (row[0], row[1])).collect::<Vec<_>>(),
-                    [
-                        ("TRUE", "package"),
-                        ("TRUE", "autostart"),
-                        ("TRUE", "config"),
-                        ("FALSE", "history"),
-                        ("FALSE", "models"),
-                        ("TRUE", "cache"),
-                    ]
-                );
-                Ok(Some("config|package".into()))
-            } else {
-                assert!(args.contains(&"--default-cancel"));
-                Ok(None)
-            }
-        },
-        || panic!("no shortcut removal before confirmation"),
-        || panic!("no package removal before confirmation"),
-    )
-    .unwrap();
+    let removed_package = ui
+        .uninstall(
+            |args, _| {
+                dialogs += 1;
+                if dialogs == 1 {
+                    assert!(args.contains(&"--checklist"));
+                    let rows = args.split(|arg| *arg == "--").nth(1).unwrap();
+                    let (rows, remainder) = rows.as_chunks::<3>();
+                    assert!(remainder.is_empty());
+                    assert_eq!(
+                        rows.iter().map(|row| (row[0], row[1])).collect::<Vec<_>>(),
+                        [
+                            ("TRUE", "package"),
+                            ("TRUE", "autostart"),
+                            ("TRUE", "config"),
+                            ("TRUE", "history"),
+                            ("TRUE", "models"),
+                            ("TRUE", "cache"),
+                        ]
+                    );
+                    Ok(Some("config|package".into()))
+                } else {
+                    assert!(args.contains(&"--default-cancel"));
+                    Ok(None)
+                }
+            },
+            || panic!("no shortcut removal before confirmation"),
+            || panic!("no package removal before confirmation"),
+        )
+        .unwrap();
+    assert!(!removed_package);
     assert_eq!(dialogs, 2);
     assert!(ui.paths.config_dir().is_dir());
 }
@@ -219,15 +221,17 @@ fn uninstall_defaults_and_cancel_leave_files_intact() {
 fn an_empty_uninstall_selection_never_reaches_confirmation() {
     let home = TempDir::new().unwrap();
     let ui = frontend(home.path(), DesktopEnvironment::Gnome);
-    ui.uninstall(
-        |args, _| {
-            assert!(args.contains(&"--checklist"));
-            Ok(Some(String::new()))
-        },
-        || panic!("no shortcut removal"),
-        || panic!("no package removal"),
-    )
-    .unwrap();
+    let removed_package = ui
+        .uninstall(
+            |args, _| {
+                assert!(args.contains(&"--checklist"));
+                Ok(Some(String::new()))
+            },
+            || panic!("no shortcut removal"),
+            || panic!("no package removal"),
+        )
+        .unwrap();
+    assert!(!removed_package);
 }
 
 #[test]
@@ -236,26 +240,72 @@ fn uninstall_removes_only_selected_files_and_unregisters_the_gnome_hotkey() {
     let ui = frontend(home.path(), DesktopEnvironment::Gnome);
     ui.paths.ensure_dirs().unwrap();
     let mut unregistered = false;
-    ui.uninstall(
-        |args, _| {
-            Ok(Some(if args.contains(&"--checklist") {
-                "config|cache".into()
-            } else {
-                String::new()
-            }))
-        },
-        || {
-            unregistered = true;
-            Ok(())
-        },
-        || panic!("package was not selected"),
-    )
-    .unwrap();
+    let removed_package = ui
+        .uninstall(
+            |args, _| {
+                Ok(Some(if args.contains(&"--checklist") {
+                    "config|cache".into()
+                } else {
+                    String::new()
+                }))
+            },
+            || {
+                unregistered = true;
+                Ok(())
+            },
+            || panic!("package was not selected"),
+        )
+        .unwrap();
+    assert!(!removed_package);
     assert!(unregistered);
     assert!(!ui.paths.config_dir().exists());
     assert!(!ui.paths.cache_dir().exists());
     assert!(ui.paths.models_dir().is_dir());
     assert!(ui.paths.logs_dir().is_dir());
+}
+
+#[test]
+fn complete_uninstall_signals_shutdown_after_all_removals() {
+    let home = TempDir::new().unwrap();
+    let ui = frontend(home.path(), DesktopEnvironment::Gnome);
+    ui.paths.ensure_dirs().unwrap();
+    fs::create_dir_all(ui.paths.autostart_file().parent().unwrap()).unwrap();
+    fs::write(ui.paths.autostart_file(), "autostart").unwrap();
+    fs::write(ui.paths.history_file(), "history").unwrap();
+    let mut unregistered = false;
+    let mut removed_package = false;
+    let should_shutdown = ui
+        .uninstall(
+            |args, _| {
+                Ok(Some(if args.contains(&"--checklist") {
+                    "package|autostart|config|history|models|cache".into()
+                } else {
+                    String::new()
+                }))
+            },
+            || {
+                unregistered = true;
+                Ok(())
+            },
+            || {
+                for path in [
+                    ui.paths.autostart_file(),
+                    ui.paths.config_dir(),
+                    ui.paths.history_file(),
+                    ui.paths.logs_dir(),
+                    ui.paths.data_dir(),
+                    ui.paths.cache_dir(),
+                ] {
+                    assert!(!path.exists(), "{} was not removed", path.display());
+                }
+                removed_package = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert!(unregistered);
+    assert!(removed_package);
+    assert!(should_shutdown);
 }
 
 #[test]
@@ -321,4 +371,28 @@ fn zenity_distinguishes_cancellation_from_launch_and_output_failures() {
         dialog_output(output(0, &[255], b"")),
         Err(UiError::ZenityEncoding(_))
     ));
+}
+
+#[test]
+fn dialog_process_preserves_output_and_does_not_start_after_shutdown() {
+    let cancelled = AtomicBool::new(false);
+    let mut success = Command::new("sh");
+    success.args(["-c", "printf selection"]);
+    assert_eq!(
+        run_dialog(success, &cancelled).unwrap().as_deref(),
+        Some("selection")
+    );
+
+    let mut failure = Command::new("sh");
+    failure.args(["-c", "printf failure >&2; exit 1"]);
+    assert!(matches!(
+        run_dialog(failure, &cancelled),
+        Err(UiError::ZenityFailed { message, .. }) if message == "failure"
+    ));
+
+    cancelled.store(true, Ordering::Relaxed);
+    assert_eq!(
+        run_dialog(Command::new("/missing/zenity"), &cancelled).unwrap(),
+        None
+    );
 }

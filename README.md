@@ -59,7 +59,7 @@ Use the shortcut or `tinaflow toggle` to start recording, then run
 | `history` / `copy <id>` | List saved transcriptions or copy one to the clipboard. |
 | `desktop-info` | Show the detected desktop and session type. |
 | `install-autostart` | Enable autostart on login for the current user. |
-| `uninstall` | Preview removal; add `--apply` to perform it. |
+| `uninstall` | Preview removal; add `--apply` to stop the daemon and perform removal. Include `--all` to also remove history, logs, models, and data. |
 
 ## Workspace
 

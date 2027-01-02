@@ -153,7 +153,7 @@ async fn run(command: Command) -> Result<()> {
             println!("Copied transcription {id}.");
         }
         Command::InstallAutostart => setup::enable_autostart(&paths)?,
-        Command::Uninstall(args) => uninstall(&paths, platform, &args)?,
+        Command::Uninstall(args) => uninstall(&paths, platform, &args).await?,
         Command::Toggle | Command::Stop | Command::Status | Command::DesktopInfo => unreachable!(),
     }
     Ok(())
@@ -184,13 +184,14 @@ fn history(paths: &XdgPaths) -> Result<HistoryStore> {
     ))
 }
 
-fn uninstall(paths: &XdgPaths, platform: PlatformEnv, args: &UninstallArgs) -> Result<()> {
+async fn uninstall(paths: &XdgPaths, platform: PlatformEnv, args: &UninstallArgs) -> Result<()> {
     let options = args.options();
     let plan = plan_uninstall(paths, &options);
     let remove_hotkey = platform.desktop == DesktopEnvironment::Gnome
         && (options.remove_config || options.remove_package);
     if !args.apply {
         println!("Dry run: nothing will be removed. Use --apply to uninstall.");
+        println!("Would stop the Tinaflow daemon if running.");
         for path in plan.paths() {
             println!("Would remove: {}", path.display());
         }
@@ -203,6 +204,9 @@ fn uninstall(paths: &XdgPaths, platform: PlatformEnv, args: &UninstallArgs) -> R
         return Ok(());
     }
 
+    ipc::stop_daemon()
+        .await
+        .map_err(|error| format!("Failed to stop the Tinaflow daemon: {error}"))?;
     if remove_hotkey {
         unregister_gnome_hotkey()?;
     }

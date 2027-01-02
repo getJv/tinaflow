@@ -15,6 +15,19 @@ pub struct UninstallOptions {
     pub remove_package: bool,
 }
 
+impl UninstallOptions {
+    pub fn complete() -> Self {
+        Self {
+            remove_config: true,
+            remove_history_and_logs: true,
+            remove_models_and_data: true,
+            remove_cache: true,
+            remove_autostart: true,
+            remove_package: true,
+        }
+    }
+}
+
 impl Default for UninstallOptions {
     fn default() -> Self {
         Self {
