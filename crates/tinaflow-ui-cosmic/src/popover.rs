@@ -103,9 +103,17 @@ pub(super) fn open(frontend: &NativeDialogFrontend, page: Page) -> NativeResult 
             reply,
         })
         .ok()?;
-    result
-        .recv()
-        .unwrap_or_else(|error| Some(Err(io::Error::other(error).into())))
+    receive_outcome(result)
+}
+
+fn receive_outcome(result: mpsc::Receiver<NativeResult>) -> NativeResult {
+    match result.recv() {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            tracing::warn!(%error, "native popover worker stopped before replying");
+            None
+        }
+    }
 }
 
 fn show(frontend: NativeDialogFrontend, page: Page) -> NativeResult {
@@ -746,6 +754,21 @@ mod tests {
         let ui = frontend(&home);
         ui.cancel_dialogs();
         assert!(matches!(open(&ui, Page::Hotkey), Some(Ok(false))));
+    }
+
+    #[test]
+    fn native_worker_outcomes_preserve_cancellation_and_enable_fallback() {
+        let (reply, result) = mpsc::channel();
+        reply.send(Some(Ok(false))).unwrap();
+        assert!(matches!(receive_outcome(result), Some(Ok(false))));
+
+        let (reply, result) = mpsc::channel();
+        reply.send(None).unwrap();
+        assert!(receive_outcome(result).is_none());
+
+        let (reply, result) = mpsc::channel();
+        drop(reply);
+        assert!(receive_outcome(result).is_none());
     }
 
     #[test]
