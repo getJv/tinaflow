@@ -50,6 +50,14 @@ pub enum UiError {
     InvalidHistorySelection,
 }
 
+/// Initializes the persistent native popover in the background.
+///
+/// Startup includes the windowing and OpenGL context work that is too slow to
+/// perform after a tray click.
+pub fn prewarm_popovers() {
+    popover::prewarm();
+}
+
 pub trait UiFrontend {
     fn open_hotkey_settings(&self) -> Result<(), UiError>;
     fn open_history(&self) -> Result<(), UiError>;
