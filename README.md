@@ -83,7 +83,8 @@ Use the tray menu to change your hotkey, copy recent transcriptions, or
 choose components to uninstall. The dark popover opens near the pointer
 on X11. On Wayland, Tinaflow uses native Wayland and the compositor
 controls window placement. Press Esc or click away to dismiss a focused
-popover.
+popover. The [visual identity specification](docs/design/popover-visual-identity.md)
+records the approved layout, color tokens, copy, and mockups.
 
 The Rust UI uses your desktop's OpenGL runtime; no extra development
 headers are needed. Tinaflow only tries `zenity` if there is no display
@@ -173,7 +174,8 @@ Run `cargo test --workspace --lib --bins` to test the workspace.
 session with a docked test top panel and a StatusNotifier tray, clicks the
 real D-Bus menu entries with `xdotool`, and checks that each popover opens and
 closes with one click. Screenshots, daemon stderr, tray-host logs, image
-analysis, and a summary report are written to `target/e2e-ui/`.
+analysis, and a summary report are written to a timestamped directory under
+`target/e2e-ui/`; `target/e2e-ui/latest` points to the most recent run.
 
 The Ubuntu dependencies can be installed automatically with:
 
@@ -181,13 +183,14 @@ The Ubuntu dependencies can be installed automatically with:
 ./scripts/e2e-ui-test.sh --install-deps
 ```
 
-Useful target-selection options:
+Useful options:
 
 ```sh
 ./scripts/e2e-ui-test.sh --binary /path/to/tinaflow
 ./scripts/e2e-ui-test.sh --installed
 ./scripts/e2e-ui-test.sh --deb /path/to/tinaflow.deb
 ./scripts/e2e-ui-test.sh --build-deb
+./scripts/e2e-ui-test.sh --out-dir /tmp/tinaflow-e2e
 ```
 
 The harness exits nonzero when a responsiveness, rendering, anchoring, layout,
