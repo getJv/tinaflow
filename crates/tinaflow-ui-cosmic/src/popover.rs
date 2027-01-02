@@ -58,9 +58,28 @@ impl Page {
 
 type NativeResult = Option<Result<bool, UiError>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplayBackend {
+    Wayland,
+    X11,
+}
+
+impl DisplayBackend {
+    fn detect(mut is_set: impl FnMut(&str) -> bool) -> Option<Self> {
+        if is_set("WAYLAND_DISPLAY") || is_set("WAYLAND_SOCKET") {
+            Some(Self::Wayland)
+        } else if is_set("DISPLAY") {
+            Some(Self::X11)
+        } else {
+            None
+        }
+    }
+}
+
 struct Request {
     frontend: NativeDialogFrontend,
     page: Page,
+    backend: DisplayBackend,
     reply: mpsc::Sender<NativeResult>,
 }
 
@@ -68,12 +87,8 @@ pub(super) fn open(frontend: &NativeDialogFrontend, page: Page) -> NativeResult 
     if frontend.cancelled.load(Ordering::Relaxed) {
         return Some(Ok(false));
     }
-    if !["DISPLAY", "WAYLAND_DISPLAY"]
-        .into_iter()
-        .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
-    {
-        return None;
-    }
+    let backend =
+        DisplayBackend::detect(|name| env::var(name).is_ok_and(|value| !value.is_empty()))?;
 
     // eframe caches winit's process-wide event loop on the thread that created it.
     static WORKER: OnceLock<Option<mpsc::Sender<Request>>> = OnceLock::new();
@@ -83,7 +98,7 @@ pub(super) fn open(frontend: &NativeDialogFrontend, page: Page) -> NativeResult 
             .name("tinaflow-popover".into())
             .spawn(move || {
                 for request in receiver {
-                    let result = show(request.frontend, request.page);
+                    let result = show(request.frontend, request.page, request.backend);
                     let _ = request.reply.send(result);
                 }
             }) {
@@ -100,6 +115,7 @@ pub(super) fn open(frontend: &NativeDialogFrontend, page: Page) -> NativeResult 
         .send(Request {
             frontend: frontend.clone(),
             page,
+            backend,
             reply,
         })
         .ok()?;
@@ -116,13 +132,15 @@ fn receive_outcome(result: mpsc::Receiver<NativeResult>) -> NativeResult {
     }
 }
 
-fn show(frontend: NativeDialogFrontend, page: Page) -> NativeResult {
+fn show(frontend: NativeDialogFrontend, page: Page, backend: DisplayBackend) -> NativeResult {
     if frontend.cancelled.load(Ordering::Relaxed) {
         return Some(Ok(false));
     }
 
-    let anchor = Anchor::query_x11();
-    let use_x11 = anchor.is_some();
+    let anchor = match backend {
+        DisplayBackend::Wayland => None,
+        DisplayBackend::X11 => Anchor::query_x11(),
+    };
     let mut viewport = ViewportBuilder::default()
         .with_app_id("tinaflow-popover")
         .with_title(page.title())
@@ -139,12 +157,9 @@ fn show(frontend: NativeDialogFrontend, page: Page) -> NativeResult {
     }
     let options = eframe::NativeOptions {
         viewport,
-        event_loop_builder: Some(Box::new(move |builder| {
+        event_loop_builder: Some(Box::new(|builder| {
             EventLoopBuilderExtX11::with_any_thread(builder, true);
             EventLoopBuilderExtWayland::with_any_thread(builder, true);
-            if use_x11 {
-                builder.with_x11();
-            }
         })),
         ..Default::default()
     };
@@ -769,6 +784,21 @@ mod tests {
         let (reply, result) = mpsc::channel();
         drop(reply);
         assert!(receive_outcome(result).is_none());
+    }
+
+    #[test]
+    fn display_detection_matches_winits_wayland_first_selection() {
+        for wayland in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"] {
+            assert_eq!(
+                DisplayBackend::detect(|name| [wayland, "DISPLAY"].contains(&name)),
+                Some(DisplayBackend::Wayland)
+            );
+        }
+        assert_eq!(
+            DisplayBackend::detect(|name| name == "DISPLAY"),
+            Some(DisplayBackend::X11)
+        );
+        assert_eq!(DisplayBackend::detect(|_| false), None);
     }
 
     #[test]
