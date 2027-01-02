@@ -1,8 +1,14 @@
 use std::{
     fs,
-    io::{self, Seek, Write},
-    process::{Command, ExitStatus, Output},
+    io::{self, Read, Seek, Write},
+    process::{Command, ExitStatus, Output, Stdio},
     string::FromUtf8Error,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::Duration,
 };
 
 use tinaflow_core::{
@@ -42,19 +48,30 @@ pub enum UiError {
 pub trait UiFrontend {
     fn open_hotkey_settings(&self) -> Result<(), UiError>;
     fn open_history(&self) -> Result<(), UiError>;
-    fn open_uninstall(&self) -> Result<(), UiError>;
+    /// Returns whether the installation was removed.
+    fn open_uninstall(&self) -> Result<bool, UiError>;
 }
 
+#[derive(Clone)]
 pub struct NativeDialogFrontend {
     paths: XdgPaths,
     platform: PlatformEnv,
+    cancelled: Arc<AtomicBool>,
 }
 
 type DialogResult = Result<Option<String>, UiError>;
 
 impl NativeDialogFrontend {
     pub fn new(paths: XdgPaths, platform: PlatformEnv) -> Self {
-        Self { paths, platform }
+        Self {
+            paths,
+            platform,
+            cancelled: Arc::default(),
+        }
+    }
+
+    pub fn cancel_dialogs(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 
     fn configure_hotkey(
@@ -168,8 +185,8 @@ impl NativeDialogFrontend {
         mut dialog: impl FnMut(&[&str], Option<&str>) -> DialogResult,
         unregister: impl FnOnce() -> Result<(), PlatformError>,
         remove_package: impl FnOnce() -> Result<(), PlatformError>,
-    ) -> Result<(), UiError> {
-        let defaults = UninstallOptions::default();
+    ) -> Result<bool, UiError> {
+        let defaults = UninstallOptions::complete();
         let mut args = vec![
             "--list",
             "--checklist",
@@ -202,12 +219,12 @@ impl NativeDialogFrontend {
             args.extend([if checked { "TRUE" } else { "FALSE" }, name, description]);
         }
         let Some(selection) = dialog(&args, None)? else {
-            return Ok(());
+            return Ok(false);
         };
         let options = parse_uninstall_selection(&selection);
         let plan = plan_uninstall(&self.paths, &options);
         if !plan.remove_package() && plan.paths().next().is_none() {
-            return Ok(());
+            return Ok(false);
         }
         if dialog(
             &[
@@ -221,7 +238,7 @@ impl NativeDialogFrontend {
         )?
         .is_none()
         {
-            return Ok(());
+            return Ok(false);
         }
 
         if self.platform.desktop == DesktopEnvironment::Gnome
@@ -233,28 +250,31 @@ impl NativeDialogFrontend {
         if plan.remove_package() {
             remove_package()?;
         }
-        Ok(())
+        Ok(plan.remove_package())
     }
 }
 
 impl UiFrontend for NativeDialogFrontend {
     fn open_hotkey_settings(&self) -> Result<(), UiError> {
-        report_error(self.configure_hotkey(zenity), "Configure Hotkey", zenity)
+        let dialog = |args: &[&str], input: Option<&str>| zenity(args, input, &self.cancelled);
+        report_error(self.configure_hotkey(dialog), "Configure Hotkey", dialog)
     }
 
     fn open_history(&self) -> Result<(), UiError> {
+        let dialog = |args: &[&str], input: Option<&str>| zenity(args, input, &self.cancelled);
         report_error(
-            self.show_history(zenity, |text| copy_to_clipboard(&self.platform, text)),
+            self.show_history(dialog, |text| copy_to_clipboard(&self.platform, text)),
             "STT History",
-            zenity,
+            dialog,
         )
     }
 
-    fn open_uninstall(&self) -> Result<(), UiError> {
+    fn open_uninstall(&self) -> Result<bool, UiError> {
+        let dialog = |args: &[&str], input: Option<&str>| zenity(args, input, &self.cancelled);
         report_error(
-            self.uninstall(zenity, unregister_gnome_hotkey, remove_installed_package),
+            self.uninstall(dialog, unregister_gnome_hotkey, remove_installed_package),
             "Uninstall",
-            zenity,
+            dialog,
         )
     }
 }
@@ -274,10 +294,11 @@ pub fn parse_uninstall_selection(raw: &str) -> UninstallOptions {
     }
 }
 
-fn zenity(args: &[&str], input: Option<&str>) -> DialogResult {
+fn zenity(args: &[&str], input: Option<&str>, cancelled: &AtomicBool) -> DialogResult {
     let mut command = Command::new("zenity");
     command
         .args(args)
+        .stdin(Stdio::null())
         .env("LC_ALL", "C.UTF-8")
         .env("ZENITY_OK", "0")
         .env("ZENITY_CANCEL", ZENITY_CANCEL.to_string())
@@ -289,7 +310,40 @@ fn zenity(args: &[&str], input: Option<&str>) -> DialogResult {
         file.rewind()?;
         command.stdin(file);
     }
-    dialog_output(command.output().map_err(UiError::ZenityIo)?)
+    run_dialog(command, cancelled)
+}
+
+fn run_dialog(mut command: Command, cancelled: &AtomicBool) -> DialogResult {
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let mut stdout = tempfile::tempfile()?;
+    let mut stderr = tempfile::tempfile()?;
+    command
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?);
+    let mut child = command.spawn().map_err(UiError::ZenityIo)?;
+    let status = loop {
+        if cancelled.load(Ordering::Relaxed) {
+            child.kill().map_err(UiError::ZenityIo)?;
+            child.wait().map_err(UiError::ZenityIo)?;
+            return Ok(None);
+        }
+        if let Some(status) = child.try_wait().map_err(UiError::ZenityIo)? {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+    stdout.rewind()?;
+    stderr.rewind()?;
+    let mut output = Output {
+        status,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    };
+    stdout.read_to_end(&mut output.stdout)?;
+    stderr.read_to_end(&mut output.stderr)?;
+    dialog_output(output)
 }
 
 fn dialog_output(output: Output) -> DialogResult {
@@ -303,11 +357,11 @@ fn dialog_output(output: Output) -> DialogResult {
     }
 }
 
-fn report_error(
-    result: Result<(), UiError>,
+fn report_error<T>(
+    result: Result<T, UiError>,
     title: &str,
     dialog: impl FnOnce(&[&str], Option<&str>) -> DialogResult,
-) -> Result<(), UiError> {
+) -> Result<T, UiError> {
     if let Err(error) = &result {
         if let Err(dialog_error) = dialog(
             &[

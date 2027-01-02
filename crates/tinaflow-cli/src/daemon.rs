@@ -50,9 +50,15 @@ pub async fn run(paths: XdgPaths, platform: PlatformEnv) -> Result<()> {
             None
         }
     };
+    let frontend = NativeDialogFrontend::new(paths, platform);
     let mut dialogs = JoinSet::new();
+    let mut uninstalling = false;
     tracing::info!("Tinaflow daemon is running");
     loop {
+        if uninstalling && dialogs.is_empty() && dictation.jobs.is_empty() {
+            let frontend = frontend.clone();
+            dialogs.spawn_blocking(move || open_dialog(&frontend, TrayAction::Uninstall));
+        }
         let previous = dictation.state;
         tokio::select! {
             _ = interrupt.recv() => break,
@@ -67,14 +73,26 @@ pub async fn run(paths: XdgPaths, platform: PlatformEnv) -> Result<()> {
                 };
                 dictation.state = dictation.transition(event);
             }
-            Some(result) = dialogs.join_next() => log_failure(result, "could not open Tinaflow dialog"),
+            Some(result) = dialogs.join_next() => {
+                uninstalling = false;
+                if matches!(result, Ok(Ok(true))) {
+                    break;
+                }
+                log_failure(result, "could not open Tinaflow dialog");
+            }
             Some(request) = incoming.recv() => match request {
+                Request::Shutdown => break,
                 Request::Dictation(method, reply) => {
-                    let response = dictation.request(method).map_err(|error| error.to_string());
+                    let response = if uninstalling && !matches!(method, DictationMethod::Status) {
+                        Err("Tinaflow is uninstalling.".into())
+                    } else {
+                        dictation.request(method).map_err(|error| error.to_string())
+                    };
                     let _ = reply.send(response);
                 }
-                Request::Open(action) if dialogs.is_empty() => {
-                    let frontend = NativeDialogFrontend::new(paths.clone(), platform);
+                Request::Open(TrayAction::Uninstall) if dialogs.is_empty() => uninstalling = true,
+                Request::Open(action) if dialogs.is_empty() && !uninstalling => {
+                    let frontend = frontend.clone();
                     dialogs.spawn_blocking(move || open_dialog(&frontend, action));
                 }
                 Request::Open(_) => {}
@@ -87,25 +105,29 @@ pub async fn run(paths: XdgPaths, platform: PlatformEnv) -> Result<()> {
         }
     }
     incoming.close();
+    frontend.cancel_dialogs();
     drop(dictation);
     if let Some(tray) = tray {
         tray.shutdown().await;
     }
-    Ok(())
-}
-
-fn open_dialog(frontend: &impl UiFrontend, action: TrayAction) -> Result<()> {
-    match action {
-        TrayAction::ConfigureHotkey => frontend.open_hotkey_settings()?,
-        TrayAction::OpenHistory => frontend.open_history()?,
-        TrayAction::Uninstall => frontend.open_uninstall()?,
+    while let Some(result) = dialogs.join_next().await {
+        log_failure(result, "could not close Tinaflow dialog");
     }
     Ok(())
 }
 
-fn log_failure(result: std::result::Result<Result<()>, tokio::task::JoinError>, message: &str) {
+fn open_dialog(frontend: &impl UiFrontend, action: TrayAction) -> Result<bool> {
+    match action {
+        TrayAction::ConfigureHotkey => frontend.open_hotkey_settings()?,
+        TrayAction::OpenHistory => frontend.open_history()?,
+        TrayAction::Uninstall => return Ok(frontend.open_uninstall()?),
+    }
+    Ok(false)
+}
+
+fn log_failure<T>(result: std::result::Result<Result<T>, tokio::task::JoinError>, message: &str) {
     match result {
-        Ok(Ok(())) => {}
+        Ok(Ok(_)) => {}
         Ok(Err(error)) => tracing::error!(%error, "{message}"),
         Err(error) => tracing::error!(%error, "{message}"),
     }

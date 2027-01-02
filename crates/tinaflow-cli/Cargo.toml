@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+rustix = { version = "1", features = ["event", "process"] }
 tempfile = "3"
 tinaflow-audio = { path = "../tinaflow-audio" }
 tinaflow-core = { path = "../tinaflow-core" }

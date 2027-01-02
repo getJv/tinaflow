@@ -646,6 +646,7 @@ name = "tinaflow-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "rustix",
  "tempfile",
  "tinaflow-audio",
  "tinaflow-core",
