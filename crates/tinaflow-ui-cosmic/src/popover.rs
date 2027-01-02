@@ -721,6 +721,8 @@ impl eframe::App for LegacyPopoverApp {
         };
         if should_close {
             ctx.send_viewport_cmd(ViewportCommand::Close);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
