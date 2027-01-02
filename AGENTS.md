@@ -26,6 +26,8 @@ Crates inherit that version instead of keeping independent version numbers.
 - Run `cargo fmt --check` and `cargo test --workspace --lib --bins` before
   opening a pull request. For packaging changes, also run
   `./packaging/deb/build-deb.sh` when `dpkg-deb` is available.
+- For tray popover changes, run `shellcheck scripts/e2e-ui-test.sh` and
+  `./scripts/e2e-ui-test.sh`; inspect screenshots and logs in `target/e2e-ui/`.
 - List desktop checks that a headless VM cannot perform, including microphone
   or PipeWire capture, GNOME shortcuts, the tray, `zenity` dialogs, Polkit
   prompts, and `makepkg`.
