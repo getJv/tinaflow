@@ -1,6 +1,7 @@
 use std::{
     cell::RefCell,
     env, io,
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Condvar, Mutex, OnceLock,
@@ -150,8 +151,13 @@ fn runtime() -> Option<&'static Runtime> {
     RUNTIME.get_or_init(Runtime::start).as_ref()
 }
 
+fn persistent_runtime_supported(backend: DisplayBackend) -> bool {
+    matches!(backend, DisplayBackend::X11)
+}
+
 pub(super) fn prewarm() {
-    if DisplayBackend::detect(|name| env::var(name).is_ok_and(|value| !value.is_empty())).is_some()
+    if DisplayBackend::detect(|name| env::var(name).is_ok_and(|value| !value.is_empty()))
+        .is_some_and(persistent_runtime_supported)
     {
         runtime();
     }
@@ -209,26 +215,29 @@ pub(super) fn open(frontend: &NativeDialogFrontend, page: Page) -> NativeResult 
     }
     let backend =
         DisplayBackend::detect(|name| env::var(name).is_ok_and(|value| !value.is_empty()))?;
-    let runtime = runtime()?;
     let anchor = match backend {
         DisplayBackend::Wayland => None,
         DisplayBackend::X11 => Anchor::query_x11(),
     };
     let view = View::load(frontend, page);
-    let context = runtime.context()?;
     let (reply, result) = mpsc::channel();
-    runtime
-        .sender
-        .send(Request {
-            frontend: frontend.clone(),
-            page,
-            anchor,
-            view,
-            reply,
-        })
-        .ok()?;
-    context.request_repaint();
-    receive_runtime_outcome(result, runtime)
+    let request = Request {
+        frontend: frontend.clone(),
+        page,
+        anchor,
+        view,
+        reply,
+    };
+    if persistent_runtime_supported(backend) {
+        let runtime = runtime()?;
+        let context = runtime.context()?;
+        runtime.sender.send(request).ok()?;
+        context.request_repaint();
+        receive_runtime_outcome(result, runtime)
+    } else {
+        legacy_worker()?.send(request).ok()?;
+        receive_outcome(result)
+    }
 }
 
 fn receive_runtime_outcome(
@@ -251,7 +260,6 @@ fn receive_runtime_outcome(
     }
 }
 
-#[cfg(test)]
 fn receive_outcome(result: mpsc::Receiver<NativeResult>) -> NativeResult {
     match result.recv() {
         Ok(outcome) => outcome,
@@ -259,6 +267,84 @@ fn receive_outcome(result: mpsc::Receiver<NativeResult>) -> NativeResult {
             tracing::warn!(%error, "native popover worker stopped before replying");
             None
         }
+    }
+}
+
+fn legacy_worker() -> Option<&'static mpsc::Sender<Request>> {
+    static WORKER: OnceLock<Option<mpsc::Sender<Request>>> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (sender, receiver) = mpsc::channel::<Request>();
+            thread::Builder::new()
+                .name("tinaflow-popover-wayland".into())
+                .spawn(move || {
+                    for request in receiver {
+                        let reply = request.reply.clone();
+                        let result = show_legacy(request);
+                        let _ = reply.send(result);
+                    }
+                })
+                .ok()?;
+            Some(sender)
+        })
+        .as_ref()
+}
+
+fn show_legacy(request: Request) -> NativeResult {
+    if request.frontend.cancelled.load(Ordering::Relaxed) {
+        return Some(Ok(false));
+    }
+    let page = request.page;
+    let mut viewport = ViewportBuilder::default()
+        .with_app_id("tinaflow-popover")
+        .with_title(page.title())
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_transparent(true)
+        .with_taskbar(false)
+        .with_always_on_top()
+        .with_window_type(egui::X11WindowType::Dialog)
+        .with_inner_size(page.size());
+    if let Some(anchor) = &request.anchor {
+        let (position, size) = anchor.layout(page.size(), 1.0);
+        viewport = viewport.with_position(position).with_inner_size(size);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        event_loop_builder: Some(Box::new(|builder| {
+            EventLoopBuilderExtX11::with_any_thread(builder, true);
+            EventLoopBuilderExtWayland::with_any_thread(builder, true);
+        })),
+        ..Default::default()
+    };
+    let opened = Arc::new(AtomicBool::new(false));
+    let creation_opened = Arc::clone(&opened);
+    let shared = Rc::new(RefCell::new(None));
+    let creation_popover = Rc::clone(&shared);
+    let result = eframe::run_native(
+        "Tinaflow",
+        options,
+        Box::new(move |creation| {
+            creation_opened.store(true, Ordering::Relaxed);
+            configure_style(&creation.egui_ctx);
+            *creation_popover.borrow_mut() = Some(Popover::new(request));
+            Ok(Box::new(LegacyPopoverApp {
+                popover: Rc::clone(&creation_popover),
+            }))
+        }),
+    );
+    let outcome = shared
+        .borrow_mut()
+        .take()
+        .map(|popover: Popover| popover.outcome)
+        .unwrap_or(Ok(false));
+    match result {
+        Ok(()) => Some(outcome),
+        Err(error) if !opened.load(Ordering::Relaxed) => {
+            tracing::warn!(%error, "could not initialize the native tray popover");
+            None
+        }
+        Err(error) => Some(Err(io::Error::other(error.to_string()).into())),
     }
 }
 
@@ -613,6 +699,33 @@ impl Popover {
             Err(error) => self.issue = Some(error.to_string()),
         }
         false
+    }
+}
+
+struct LegacyPopoverApp {
+    popover: Rc<RefCell<Option<Popover>>>,
+}
+
+impl eframe::App for LegacyPopoverApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        let should_close = {
+            let mut shared = self.popover.borrow_mut();
+            let Some(popover) = shared.as_mut() else {
+                return;
+            };
+            if popover.removal.is_some() && close_requested {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+            popover.update(ctx)
+        };
+        if should_close {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
     }
 }
 
@@ -1027,6 +1140,12 @@ mod tests {
         assert!(runtime.context().is_none());
         let (_reply, result) = mpsc::channel();
         assert!(receive_runtime_outcome(result, &runtime).is_none());
+    }
+
+    #[test]
+    fn only_x11_uses_the_persistent_hidden_runtime() {
+        assert!(persistent_runtime_supported(DisplayBackend::X11));
+        assert!(!persistent_runtime_supported(DisplayBackend::Wayland));
     }
 
     #[test]
