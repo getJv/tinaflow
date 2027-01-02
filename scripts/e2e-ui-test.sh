@@ -387,8 +387,9 @@ start_x11() {
     cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
     : >"$XAUTHORITY"
     chmod 600 "$XAUTHORITY"
-    xauth -q -f "$XAUTHORITY" add ":$DISPLAY_NUM" . "$cookie" 2>>"$RUN_DIR/xvfb.log" || \
+    if ! printf 'add :%s . %s\n' "$DISPLAY_NUM" "$cookie" | xauth -q -f "$XAUTHORITY" 2>>"$RUN_DIR/xvfb.log"; then
         fatal_infrastructure "could not create the isolated X11 authority cookie"
+    fi
     Xvfb ":$DISPLAY_NUM" -screen 0 1280x800x24 -nolisten tcp -auth "$XAUTHORITY" >"$RUN_DIR/xvfb.log" 2>&1 &
     xvfb_pid=$!
     export DISPLAY=":$DISPLAY_NUM"
